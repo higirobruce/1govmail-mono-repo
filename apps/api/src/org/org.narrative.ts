@@ -21,10 +21,13 @@ function sanitizeTitle(title: string): string {
 
 /** Stable across ordering so a reshuffle does not force a regeneration, and
  *  sensitive to titles because themed headings quote them — a rename that kept
- *  the cached text would describe a document by a name it no longer has. */
+ *  the cached text would describe a document by a name it no longer has.
+ *
+ *  Encoded with JSON.stringify so embedded separators (: and ,) in titles
+ *  cannot forge part boundaries. */
 export function contentHashOf(items: OrgItem[]): string {
   const parts = items
-    .map((i) => `${i.kind}:${i.id}:${sanitizeTitle(i.title)}`)
+    .map((i) => JSON.stringify([i.kind, i.id, sanitizeTitle(i.title)]))
     .sort()
     .join(',');
   return createHash('sha256').update(`${items.length}|${parts}`).digest('hex');

@@ -30,10 +30,31 @@ describe('contentHashOf', () => {
   });
   // Themed headings quote titles, so a rename that does not change the hash
   // leaves the narrative describing a document by a name it no longer has.
+  // Use equal-length titles with the same first character to reject implementations
+  // hashing only the length or first character.
   it('changes when only a title changes', () => {
-    const before = [item('a')];
-    const after = [{ ...item('a'), title: 'Renamed entirely' }];
-    expect(contentHashOf(after)).not.toBe(contentHashOf(before));
+    const before = [{ ...item('a'), title: 'Renamed' }];
+    const after = [{ ...item('a'), title: 'Removed' }];
+    expect(contentHashOf(before)).not.toBe(contentHashOf(after));
+  });
+  it('is collision-resistant: different item sets with forged separators hash differently', () => {
+    // Two sets that would collide if separators were not encoded unambiguously:
+    // Set A has two items; Set B has two items; both would produce the same
+    // input string "2|meeting:p:Q,meeting:r:S,meeting:t:U" with naive concatenation.
+    const setA = [
+      { kind: 'meeting' as const, id: 'p', title: 'Q', at: '2026-10-08T09:00:00.000Z', participantCount: 3 },
+      { kind: 'meeting' as const, id: 'r', title: 'S,meeting:t:U', at: '2026-10-08T09:00:00.000Z', participantCount: 3 },
+    ];
+    const setB = [
+      { kind: 'meeting' as const, id: 'p', title: 'Q,meeting:r:S', at: '2026-10-08T09:00:00.000Z', participantCount: 3 },
+      { kind: 'meeting' as const, id: 't', title: 'U', at: '2026-10-08T09:00:00.000Z', participantCount: 3 },
+    ];
+    expect(contentHashOf(setA)).not.toBe(contentHashOf(setB));
+  });
+  it('produces the same hash when titles differ only by control characters that sanitizeTitle collapses', () => {
+    const before = [{ ...item('a'), title: 'Meeting\nName' }];
+    const after = [{ ...item('a'), title: 'Meeting Name' }];
+    expect(contentHashOf(before)).toBe(contentHashOf(after));
   });
 });
 

@@ -8,19 +8,29 @@ const item = (over: Partial<OrgItem> = {}): OrgItem => ({
 
 describe('buildFallbackSection', () => {
   it('states the count and the largest gathering, and cites every item', () => {
-    const items = [item(), item({ kind: 'document', id: 'd1', participantCount: 2 })];
+    const items = [
+      item({ participantCount: 2 }),
+      item({ kind: 'document', id: 'd1', participantCount: 15 }),
+      item({ kind: 'minutes', id: 'm1', participantCount: 8 }),
+    ];
     const [section] = buildFallbackSection(items, 'week');
 
     expect(section.heading).toBe('This week');
-    expect(section.body).toContain('2 items');
+    expect(section.body).toContain('3 items');
     expect(section.body).toContain('15 people');
-    expect(section.itemRefs).toEqual(['meeting:e1', 'document:d1']);
+    expect(section.itemRefs).toEqual(['meeting:e1', 'document:d1', 'minutes:m1']);
   });
 
   it('says nothing about participants when no item has any', () => {
     const [section] = buildFallbackSection([item({ participantCount: 0 })], 'day');
     expect(section.heading).toBe('Today');
     expect(section.body).toContain('1 item');
+    expect(section.body).not.toContain('people');
+  });
+
+  it('uses singular "person" when exactly one', () => {
+    const [section] = buildFallbackSection([item({ participantCount: 1 })], 'day');
+    expect(section.body).toContain('1 person');
     expect(section.body).not.toContain('people');
   });
 

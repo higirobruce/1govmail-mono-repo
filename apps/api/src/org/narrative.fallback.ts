@@ -18,7 +18,8 @@ export function buildFallbackSection(
 
   const noun = items.length === 1 ? '1 item' : `${items.length} items`;
   const largest = Math.max(...items.map((i) => i.participantCount));
-  const tail = largest > 0 ? `; the largest gathering had ${largest} people` : '';
+  const personNoun = largest === 1 ? 'person' : 'people';
+  const tail = largest > 0 ? `; the largest gathering had ${largest} ${personNoun}` : '';
 
   return [{
     heading: WINDOW_LABEL[window],

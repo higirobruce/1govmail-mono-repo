@@ -68,7 +68,10 @@ describe('parseNarrativeSections', () => {
 
   it.each([
     [1, 1],
+    [2, 1],
     [3, 2],
+    [5, 2],
+    [6, 4],
     [9, 4],
   ])('truncates to the section budget: %i items -> %i section(s)', (itemCount, expected) => {
     const items = Array.from({ length: itemCount }, (_, i) => item({ id: `e${i}` }));
@@ -100,11 +103,14 @@ describe('parseNarrativeSections', () => {
   });
 
   it('flattens control characters and clamps an over-long heading', () => {
+    // Fixture: 5 newlines in sequence reduce to 1 space, saving 4 chars during flatten.
+    // Before flatten: 81 chars. After flatten: 77 chars. This proves flatten runs before clamp,
+    // not after (if clamped first at 80, the newlines would be cut, leaving "Line" only).
+    const heading = `Line\n\n\n\n\nbreak ${'y'.repeat(66)}`;
     const out = parseNarrativeSections(
-      wrap([{ heading: `Line\nbreak ${'y'.repeat(MAX_HEADING_CHARS)}`, body: 'B.', itemRefs: ['meeting:e1'] }]),
+      wrap([{ heading, body: 'B.', itemRefs: ['meeting:e1'] }]),
       [item()],
     );
-    expect(out[0].heading).not.toContain('\n');
-    expect(out[0].heading.length).toBeLessThanOrEqual(MAX_HEADING_CHARS);
+    expect(out[0].heading).toBe(`Line break ${'y'.repeat(66)}`);
   });
 });

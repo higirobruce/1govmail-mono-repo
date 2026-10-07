@@ -59,6 +59,19 @@ describe('contentHashOf', () => {
     const after = [{ ...item('a'), title: 'Meeting Name' }];
     expect(contentHashOf(before)).toBe(contentHashOf(after));
   });
+  // The model is shown `at` (date) and participantCount directly — a reschedule
+  // or a growing invitee list must invalidate the cache, or the narrative keeps
+  // quoting a date/count that no longer matches the row rendered beneath it.
+  it('changes when only the date (at) changes', () => {
+    const before = [{ ...item('a'), at: '2026-10-08T09:00:00.000Z' }];
+    const after = [{ ...item('a'), at: '2026-10-10T09:00:00.000Z' }];
+    expect(contentHashOf(before)).not.toBe(contentHashOf(after));
+  });
+  it('changes when only the participant count changes', () => {
+    const before = [{ ...item('a'), participantCount: 4 }];
+    const after = [{ ...item('a'), participantCount: 34 }];
+    expect(contentHashOf(before)).not.toBe(contentHashOf(after));
+  });
 });
 
 describe('OrgNarrativeService', () => {
@@ -272,5 +285,35 @@ describe('OrgNarrativeService', () => {
     const systemMessage = body.messages.find((m: any) => m.role === 'system').content as string;
     expect(systemMessage).toContain('ORG_ITEMS');
     expect(systemMessage.toLowerCase()).toContain('untrusted');
+  });
+
+  // Finding 2 — a Prisma error on the narrative cache table must not 500 the
+  // whole digest. A broken read is a miss: generate normally and return it.
+  it('still returns generated sections when the cache read rejects', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const prisma = makePrisma();
+    prisma.orgDigestNarrative.findUnique.mockRejectedValue(new Error('connection reset'));
+    const ai = makeAi(sectionJson([{ heading: 'Fresh', body: 'B.', itemRefs: ['meeting:a'] }]));
+
+    const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    expect(out![0].heading).toBe('Fresh');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  // A broken write must not throw past get() either — the sections are still
+  // correct even though they could not be cached for the next reader.
+  it('still returns generated sections when the cache write rejects', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
+    const prisma = makePrisma();
+    prisma.orgDigestNarrative.upsert.mockRejectedValue(new Error('connection reset'));
+    const ai = makeAi(sectionJson([{ heading: 'Fresh', body: 'B.', itemRefs: ['meeting:a'] }]));
+
+    const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    expect(out![0].heading).toBe('Fresh');
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 });

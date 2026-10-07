@@ -29,10 +29,14 @@ function sanitizeTitle(title: string): string {
  *  the cached text would describe a document by a name it no longer has.
  *
  *  Encoded with JSON.stringify so embedded separators (: and ,) in titles
- *  cannot forge part boundaries. */
+ *  cannot forge part boundaries.
+ *
+ *  Covers exactly what generate() shows the model — kind, id, title, date and
+ *  participant count — so a reschedule or an invitee list change invalidates
+ *  the cache instead of leaving a stale narrative sitting above a changed row. */
 export function contentHashOf(items: OrgItem[]): string {
   const parts = items
-    .map((i) => JSON.stringify([i.kind, i.id, sanitizeTitle(i.title)]))
+    .map((i) => JSON.stringify([i.kind, i.id, sanitizeTitle(i.title), i.at.slice(0, 10), i.participantCount]))
     .sort()
     .join(',');
   return createHash('sha256').update(`${items.length}|${parts}`).digest('hex');
@@ -69,9 +73,16 @@ export class OrgNarrativeService {
     if (items.length < NARRATIVE_MIN_ITEMS) return null;
 
     const hash = contentHashOf(items);
-    const cached = await this.prisma.orgDigestNarrative.findUnique({
-      where: { institutionId_window: { institutionId, window } },
-    });
+    let cached: { contentHash: string; content: string } | null = null;
+    try {
+      cached = await this.prisma.orgDigestNarrative.findUnique({
+        where: { institutionId_window: { institutionId, window } },
+      });
+    } catch (err: any) {
+      // A broken cache read must not break the digest — treat it as a miss
+      // and generate normally; the meetings and documents lanes still fetched fine.
+      this.logger.warn(`org narrative cache read failed: ${err?.message ?? err}`);
+    }
     if (cached && cached.contentHash === hash) {
       // Rows written by the previous format hold prose, not JSON. Treat an
       // unreadable row as a miss and regenerate rather than failing the page.
@@ -99,17 +110,23 @@ export class OrgNarrativeService {
       return buildFallbackSection(items, window);
     }
 
-    await this.prisma.orgDigestNarrative.upsert({
-      where: { institutionId_window: { institutionId, window } },
-      create: {
-        institutionId, window, contentHash: hash,
-        content: JSON.stringify(sections), model: this.chatModel,
-      },
-      update: {
-        contentHash: hash, content: JSON.stringify(sections),
-        model: this.chatModel, generatedAt: new Date(),
-      },
-    });
+    try {
+      await this.prisma.orgDigestNarrative.upsert({
+        where: { institutionId_window: { institutionId, window } },
+        create: {
+          institutionId, window, contentHash: hash,
+          content: JSON.stringify(sections), model: this.chatModel,
+        },
+        update: {
+          contentHash: hash, content: JSON.stringify(sections),
+          model: this.chatModel, generatedAt: new Date(),
+        },
+      });
+    } catch (err: any) {
+      // A narrative that could not be cached is still a correct narrative —
+      // the next request simply regenerates. Do not fail the page over it.
+      this.logger.warn(`org narrative cache write failed: ${err?.message ?? err}`);
+    }
     return sections;
   }
 

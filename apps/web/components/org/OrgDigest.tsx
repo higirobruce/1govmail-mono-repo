@@ -3,17 +3,14 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Loader2 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, type OrgDigestResponse, type OrgItem } from '@/lib/api';
 
 type Window = 'day' | 'week' | 'month';
 const WINDOWS: Array<[Window, string]> = [
   ['day', 'Today'], ['week', 'This week'], ['month', 'This month'],
 ];
 
-interface Item {
-  kind: 'meeting' | 'document' | 'minutes';
-  id: string; title: string; at: string; participantCount: number; href?: string;
-}
+type Item = OrgItem;
 
 function Lane({ heading, items }: { heading: string; items: Item[] }) {
   if (items.length === 0) return null;
@@ -54,7 +51,7 @@ function Lane({ heading, items }: { heading: string; items: Item[] }) {
 
 export function OrgDigest() {
   const [window, setWindow] = useState<Window>('week');
-  const [data, setData] = useState<any>(null);
+  const [data, setData] = useState<OrgDigestResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
 
@@ -87,8 +84,43 @@ export function OrgDigest() {
         {loading && <Loader2 className="w-3 h-3 animate-spin text-muted-foreground/50 ml-2" />}
       </div>
 
-      {!error && data?.narrative && (
-        <p className="text-base leading-relaxed mb-8">{data.narrative}</p>
+      {!error && data?.narrative && data.narrative.length > 0 && (
+        <div className="mb-8 flex flex-col gap-6">
+          {data.narrative.map((section, i) => {
+            // Resolve refs against our OWN items. The model supplies ids only;
+            // every title and every href comes from data we already hold, so
+            // model output can never become a link or markup.
+            const byRef = new Map<string, Item>(
+              [...(data.ahead ?? []), ...(data.concluded ?? [])]
+                .map((it) => [`${it.kind}:${it.id}`, it]),
+            );
+            const cited = section.itemRefs
+              .map((r) => byRef.get(r))
+              .filter((it): it is NonNullable<typeof it> => Boolean(it));
+
+            return (
+              <section key={`${section.heading}-${i}`}>
+                <h3 className="text-base font-semibold mb-1.5">{section.heading}</h3>
+                <p className="text-base leading-relaxed text-muted-foreground mb-2">
+                  {section.body}
+                </p>
+                <ul className="flex flex-col gap-1">
+                  {cited.map((it) => (
+                    <li key={`${it.kind}:${it.id}`} className="text-sm">
+                      {it.href ? (
+                        <a href={it.href} className="text-primary hover:underline">
+                          {it.title}
+                        </a>
+                      ) : (
+                        <span>{it.title}</span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
+        </div>
       )}
 
       {error ? (

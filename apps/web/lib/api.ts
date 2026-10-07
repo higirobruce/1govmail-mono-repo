@@ -136,6 +136,37 @@ function contactsAutocomplete(
   return request<ContactSuggestionDTO[]>(`/contacts/autocomplete?${qs.toString()}`);
 }
 
+/** An item surfaced on the org digest — a meeting, a document, or minutes.
+ *  `href` is omitted when the reader has nothing of their own to link to
+ *  (e.g. a meeting they weren't invited to, or a document with no share
+ *  link); the client must never synthesize one. */
+export interface OrgItem {
+  kind: 'meeting' | 'document' | 'minutes';
+  id: string;
+  title: string;
+  at: string;
+  participantCount: number;
+  href?: string;
+}
+
+/** A themed section of the AI-written digest narrative. `heading` and `body`
+ *  are model output and must only ever be rendered as text. `itemRefs` are
+ *  opaque `kind:id` strings the client resolves against its own `OrgItem`s —
+ *  the model never supplies a title or an href directly. */
+export interface NarrativeSection {
+  heading: string;
+  body: string;
+  itemRefs: string[];
+}
+
+export interface OrgDigestResponse {
+  window: 'day' | 'week' | 'month';
+  institutionId: string | null;
+  narrative: NarrativeSection[] | null;
+  ahead: OrgItem[];
+  concluded: OrgItem[];
+}
+
 export const api = {
   people: {
     /** Deterministic per-person dossier facts — GET /people/dossier. */
@@ -213,9 +244,9 @@ export const api = {
      *  the caller; there is deliberately no parameter for it. */
     digest: (window: 'day' | 'week' | 'month' = 'week') => {
       if (USE_MOCK) {
-        return delay<any>({ window, institutionId: null, narrative: null, ahead: [], concluded: [] });
+        return delay<OrgDigestResponse>({ window, institutionId: null, narrative: null, ahead: [], concluded: [] });
       }
-      return request<any>(`/org/digest?window=${window}`);
+      return request<OrgDigestResponse>(`/org/digest?window=${window}`);
     },
   },
 

@@ -94,8 +94,13 @@ describe('OrgDigest', () => {
     // Same item also appears in the "Concluded" lane below; scope to the
     // narrative section to check its own citation rendering specifically.
     const narrativeSection = (await screen.findByText('H')).closest('section')!;
+    // Assert on the DOM directly rather than the accessibility role: an <a>
+    // only picks up the implicit link role when its href is non-empty, so
+    // `queryByRole('link', ...)` would also pass for the live-defect case of
+    // `<a href={it.href ?? ''}>` (an empty-href anchor that reloads the page
+    // on click). Querying for any anchor element at all closes that gap.
     expect(within(narrativeSection).getByText('Q4 procurement plan')).toBeInTheDocument();
-    expect(within(narrativeSection).queryByRole('link', { name: /Q4 procurement plan/ })).toBeNull();
+    expect(narrativeSection.querySelector('a')).toBeNull();
   });
 
   // The heading and body are model output. They must never become markup.
@@ -131,7 +136,12 @@ describe('OrgDigest', () => {
       narrative: [{ heading: 'H', body: 'Body.', itemRefs: ['meeting:e1', 'document:ghost'] }],
     }));
     render(<OrgDigest />);
-    await screen.findByText('H');
+    // Scope to the narrative section: the matched item also appears in the
+    // "Ahead" lane below, and a test that only checked the ghost ref's
+    // absence would still pass if the component bailed out and rendered no
+    // citations at all for a section containing any unknown ref.
+    const narrativeSection = (await screen.findByText('H')).closest('section')!;
+    expect(within(narrativeSection).getByText('Network readiness review')).toBeInTheDocument();
     expect(screen.queryByText(/ghost/)).toBeNull();
   });
 

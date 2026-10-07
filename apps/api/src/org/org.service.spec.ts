@@ -152,4 +152,35 @@ describe('OrgService institution scoping', () => {
       ],
     );
   });
+
+  // selectMeetings(prisma, institutionId, range, userId) takes two adjacent
+  // string params. Transposing them at the call site would still typecheck,
+  // and the bug it produces — lanes scoped to the institution but the href
+  // lookup scoped to the WRONG id — is the one cross-user leak this task can
+  // cause. Distinct, recognizable ids make a swap fail loudly here.
+  it('scopes the meeting lanes to the institution and the href lookup to the caller, never swapped', async () => {
+    const CALLER_USER_ID = 'user-77';
+    const CALLER_INSTITUTION_ID = 'inst-99';
+    const prisma = makePrisma();
+    prisma.user.findUnique.mockResolvedValue({ institutionId: CALLER_INSTITUTION_ID });
+    prisma.calendarEvent.findMany
+      .mockResolvedValueOnce([{
+        id: 'organiser-row', title: 'Kickoff', startAt: new Date('2026-10-10T09:00:00Z'),
+        icalUid: 'uid-1', attendees: qualifyingAttendees,
+      }]) // ahead lane
+      .mockResolvedValueOnce([]) // past lane
+      .mockResolvedValueOnce([]); // href lookup
+    const svc = makeService(prisma);
+
+    await svc.getDigest(CALLER_USER_ID, 'week');
+
+    const calls = prisma.calendarEvent.findMany.mock.calls;
+    expect(calls).toHaveLength(3);
+    // Both lane queries carry the institution, never the user id.
+    expect(calls[0][0].where.user).toEqual({ institutionId: CALLER_INSTITUTION_ID });
+    expect(calls[1][0].where.user).toEqual({ institutionId: CALLER_INSTITUTION_ID });
+    // The href lookup carries the caller's own user id, never the institution.
+    expect(calls[2][0].where.userId).toBe(CALLER_USER_ID);
+    expect(calls[2][0].where.userId).not.toBe(CALLER_INSTITUTION_ID);
+  });
 });

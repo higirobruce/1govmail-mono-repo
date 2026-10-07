@@ -153,4 +153,26 @@ describe('selectMeetings', () => {
     await selectMeetings(prisma, 'risa', range, 'user-1');
     expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(2);
   });
+
+  // A duplicate-sync artifact can leave one user holding two of their own
+  // rows under the same icalUid. Without an ORDER BY the winner would be
+  // whatever order Postgres happened to return; pin it to the first by id.
+  it('resolves a duplicate icalUid in the reader\'s own rows to the first by id, stably', async () => {
+    const prisma = makePrismaSeq(
+      [ev({ id: 'organiser-row', icalUid: 'uid-1' })],
+      [],
+      [
+        { id: 'mine-1', icalUid: 'uid-1' },
+        { id: 'mine-2', icalUid: 'uid-1' },
+      ],
+    );
+
+    const { ahead } = await selectMeetings(prisma, 'risa', range, 'user-1');
+
+    // 'mine-1' is first in the (ORDER BY id asc) result, so it wins over
+    // 'mine-2' even though both share the icalUid.
+    expect(ahead[0].href).toBe('/calendar?event=mine-1');
+    const lookup = prisma.calendarEvent.findMany.mock.calls[2][0];
+    expect(lookup.orderBy).toEqual({ id: 'asc' });
+  });
 });

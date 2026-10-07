@@ -63,10 +63,15 @@ async function attachOwnHrefs(
   const mine = await prisma.calendarEvent.findMany({
     where: { userId, icalUid: { in: uids } },
     select: { id: true, icalUid: true },
+    // Deterministic winner when a duplicate-sync artifact leaves this user
+    // with two of their own rows sharing one icalUid: first by id, stably,
+    // never "whatever order Postgres happened to return."
+    orderBy: { id: 'asc' },
   });
-  const ownIdByUid = new Map<string, string>(
-    mine.map((r: { id: string; icalUid: string }) => [r.icalUid, r.id]),
-  );
+  const ownIdByUid = new Map<string, string>();
+  for (const r of mine as Array<{ id: string; icalUid: string }>) {
+    if (!ownIdByUid.has(r.icalUid)) ownIdByUid.set(r.icalUid, r.id);
+  }
 
   for (const item of items) {
     const uid = uidByItemId.get(item.id);

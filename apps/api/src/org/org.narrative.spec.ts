@@ -6,6 +6,7 @@ const item = (id: string): OrgItem => ({
   at: '2026-10-08T09:00:00.000Z', participantCount: 3, href: `/calendar?event=${id}`,
 });
 const five = ['a', 'b', 'c', 'd', 'e'].map(item);
+const one = [item('a')];
 
 function makePrisma(existing: any = null) {
   return {
@@ -20,6 +21,7 @@ const makeAi = (text = 'The institution is focused on network readiness.') => ({
     json: async () => ({ choices: [{ message: { content: text } }] }),
   }),
 }) as any;
+const sectionJson = (sections: unknown) => JSON.stringify({ sections });
 
 describe('contentHashOf', () => {
   it('is stable regardless of item order', () => {
@@ -62,22 +64,24 @@ describe('OrgNarrativeService', () => {
   // Review Focus #4 — regenerating per view costs a call each time AND gives
   // two colleagues different sentences for identical data.
   it('reuses the cached narrative when the items have not changed', async () => {
+    const sections = [{ heading: 'Cached', body: 'cached text', itemRefs: ['meeting:a'] }];
     const prisma = makePrisma({
-      contentHash: contentHashOf(five), content: 'cached text', generatedAt: new Date(),
+      contentHash: contentHashOf(five), content: JSON.stringify(sections), generatedAt: new Date(),
     });
     const ai = makeAi();
     const svc = new OrgNarrativeService(prisma, ai);
 
-    await expect(svc.get('risa', 'week', five)).resolves.toBe('cached text');
+    await expect(svc.get('risa', 'week', five)).resolves.toEqual(sections);
     expect(ai.upstream).not.toHaveBeenCalled();
   });
 
   it('regenerates when the items changed', async () => {
     const prisma = makePrisma({ contentHash: 'stale', content: 'old', generatedAt: new Date() });
-    const ai = makeAi('fresh text');
+    const ai = makeAi(sectionJson([{ heading: 'Fresh', body: 'fresh text', itemRefs: ['meeting:a'] }]));
     const svc = new OrgNarrativeService(prisma, ai);
 
-    await expect(svc.get('risa', 'week', five)).resolves.toBe('fresh text');
+    const out = await svc.get('risa', 'week', five);
+    expect(out![0].heading).toBe('Fresh');
     expect(ai.upstream).toHaveBeenCalled();
     expect(prisma.orgDigestNarrative.upsert).toHaveBeenCalled();
 
@@ -90,22 +94,107 @@ describe('OrgNarrativeService', () => {
     expect(args.create.model.length).toBeGreaterThan(0);
   });
 
-  it('suppresses the narrative below the floor', async () => {
-    const prisma = makePrisma();
+  it('returns null for an empty window without calling the model', async () => {
     const ai = makeAi();
-    const svc = new OrgNarrativeService(prisma, ai);
+    const svc = new OrgNarrativeService(makePrisma(), ai);
 
-    await expect(svc.get('risa', 'week', [item('a'), item('b')])).resolves.toBeNull();
+    await expect(svc.get('risa', 'week', [])).resolves.toBeNull();
     expect(ai.upstream).not.toHaveBeenCalled();
   });
 
-  // Review Focus #5 — the page must survive the model being down.
-  it('returns null rather than throwing when generation fails', async () => {
+  // Review Focus #5 — the page must survive the model being down. Generation
+  // failure now falls back to a factual section rather than going null —
+  // the floor already filters the only case that should stay null (empty).
+  it('falls back without throwing when generation fails', async () => {
     const prisma = makePrisma();
     const ai = { upstream: jest.fn().mockRejectedValue(new Error('model down')) } as any;
     const svc = new OrgNarrativeService(prisma, ai);
 
-    await expect(svc.get('risa', 'week', five)).resolves.toBeNull();
+    const out = await svc.get('risa', 'week', five);
+    expect(out![0].body).toContain('5 items');
+    expect(prisma.orgDigestNarrative.upsert).not.toHaveBeenCalled();
+  });
+
+  it('generates from a single item', async () => {
+    const ai = makeAi(sectionJson([
+      { heading: 'Readiness', body: 'A review happened.', itemRefs: ['meeting:a'] },
+    ]));
+    const svc = new OrgNarrativeService(makePrisma(), ai);
+
+    const out = await svc.get('risa', 'week', one);
+
+    expect(out).toHaveLength(1);
+    expect(out![0].heading).toBe('Readiness');
+  });
+
+  it('asks for the configured model and for a non-streaming reply', async () => {
+    const ai = makeAi(sectionJson([{ heading: 'H', body: 'B.', itemRefs: ['meeting:a'] }]));
+    await new OrgNarrativeService(makePrisma(), ai).get('risa', 'week', one);
+
+    // C2 regression: the body once omitted `model` behind an `as any` and
+    // generated nothing in production, silently, with nothing logged.
+    const body = ai.upstream.mock.calls[0][0];
+    expect(body.model).toBe(process.env.CHAT_MODEL ?? 'qwen3-30b-16k:latest');
+    expect(body.stream).toBe(false);
+  });
+
+  it('tells the model the exact refs it may cite', async () => {
+    const ai = makeAi(sectionJson([{ heading: 'H', body: 'B.', itemRefs: ['meeting:a'] }]));
+    await new OrgNarrativeService(makePrisma(), ai).get('risa', 'week', one);
+
+    const system = ai.upstream.mock.calls[0][0].messages[0].content;
+    expect(system).toContain('meeting:a');
+  });
+
+  it('falls back and does NOT cache when the model throws', async () => {
+    const prisma = makePrisma();
+    const ai = { upstream: jest.fn().mockRejectedValue(new Error('model down')) } as any;
+
+    const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    expect(out![0].body).toContain('1 item');
+    expect(prisma.orgDigestNarrative.upsert).not.toHaveBeenCalled();
+  });
+
+  it('falls back when every section fails validation', async () => {
+    const prisma = makePrisma();
+    const ai = makeAi(sectionJson([{ heading: 'H', body: 'B.', itemRefs: ['document:ghost'] }]));
+
+    const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    expect(out![0].heading).toBe('This week');
+    expect(prisma.orgDigestNarrative.upsert).not.toHaveBeenCalled();
+  });
+
+  it('stores the sections as JSON when generation succeeds', async () => {
+    const prisma = makePrisma();
+    const ai = makeAi(sectionJson([{ heading: 'H', body: 'B.', itemRefs: ['meeting:a'] }]));
+
+    await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    const written = prisma.orgDigestNarrative.upsert.mock.calls[0][0];
+    expect(JSON.parse(written.create.content)[0].heading).toBe('H');
+    expect(written.create.model).toBe(process.env.CHAT_MODEL ?? 'qwen3-30b-16k:latest');
+  });
+
+  it('reuses cached sections when the hash matches', async () => {
+    const sections = [{ heading: 'Cached', body: 'Body.', itemRefs: ['meeting:a'] }];
+    const prisma = makePrisma({ contentHash: contentHashOf(one), content: JSON.stringify(sections) });
+    const ai = makeAi();
+
+    await expect(new OrgNarrativeService(prisma, ai).get('risa', 'week', one))
+      .resolves.toEqual(sections);
+    expect(ai.upstream).not.toHaveBeenCalled();
+  });
+
+  // Rows written before this change hold prose. They must not break the page.
+  it('regenerates when a cached row is not valid JSON', async () => {
+    const prisma = makePrisma({ contentHash: contentHashOf(one), content: 'two plain sentences' });
+    const ai = makeAi(sectionJson([{ heading: 'Fresh', body: 'B.', itemRefs: ['meeting:a'] }]));
+
+    const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
+
+    expect(out![0].heading).toBe('Fresh');
   });
 
   it('sends the model only titles, dates and counts — never a body', async () => {

@@ -54,7 +54,7 @@ export interface OrgItem {
 export interface OrgDigest {
   window: DigestWindow;
   institutionId: string | null;
-  narrative: string | null;
+  narrative: NarrativeSection[] | null;
   ahead: OrgItem[];
   concluded: OrgItem[];
 }

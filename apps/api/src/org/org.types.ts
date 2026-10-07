@@ -14,9 +14,28 @@ export const DIGEST_WINDOWS: DigestWindow[] = ['day', 'week', 'month'];
  *  histogram, not the complaint, before moving this again. */
 export const MEETING_MIN_ATTENDEES = 4;
 
-/** Below this many items the narrative is suppressed: a model handed three
- *  items pads, and handed zero it invents. */
-export const NARRATIVE_MIN_ITEMS = 5;
+/** Zero items still yields no narrative — handed nothing, a model invents.
+ *  One item is enough to describe truthfully, so the old floor of 5 is gone
+ *  and padding is prevented by the shape budget instead. */
+export const NARRATIVE_MIN_ITEMS = 1;
+
+export const MAX_HEADING_CHARS = 80;
+export const MAX_BODY_CHARS = 600;
+
+/** A thin window must produce something short and true rather than something
+ *  long and padded, so structure is rationed by how much there is to say. */
+export function shapeBudget(itemCount: number): { maxSections: number; maxSentences: number } {
+  if (itemCount <= 2) return { maxSections: 1, maxSentences: 2 };
+  if (itemCount <= 5) return { maxSections: 2, maxSentences: 4 };
+  return { maxSections: 4, maxSentences: 5 };
+}
+
+export interface NarrativeSection {
+  heading: string;
+  body: string;
+  /** `kind:id` pairs, each guaranteed to match an item the server supplied. */
+  itemRefs: string[];
+}
 
 export interface OrgItem {
   kind: 'meeting' | 'document' | 'minutes';

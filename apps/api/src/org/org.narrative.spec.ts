@@ -28,6 +28,13 @@ describe('contentHashOf', () => {
   it('changes when the items change', () => {
     expect(contentHashOf([item('a')])).not.toBe(contentHashOf([item('a'), item('b')]));
   });
+  // Themed headings quote titles, so a rename that does not change the hash
+  // leaves the narrative describing a document by a name it no longer has.
+  it('changes when only a title changes', () => {
+    const before = [item('a')];
+    const after = [{ ...item('a'), title: 'Renamed entirely' }];
+    expect(contentHashOf(after)).not.toBe(contentHashOf(before));
+  });
 });
 
 describe('OrgNarrativeService', () => {

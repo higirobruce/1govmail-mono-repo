@@ -19,10 +19,15 @@ function sanitizeTitle(title: string): string {
   return flattened.length > MAX_TITLE_CHARS ? flattened.slice(0, MAX_TITLE_CHARS) : flattened;
 }
 
-/** Stable across ordering so a reshuffle does not force a regeneration. */
+/** Stable across ordering so a reshuffle does not force a regeneration, and
+ *  sensitive to titles because themed headings quote them — a rename that kept
+ *  the cached text would describe a document by a name it no longer has. */
 export function contentHashOf(items: OrgItem[]): string {
-  const ids = items.map((i) => `${i.kind}:${i.id}`).sort().join(',');
-  return createHash('sha256').update(ids).digest('hex');
+  const parts = items
+    .map((i) => `${i.kind}:${i.id}:${sanitizeTitle(i.title)}`)
+    .sort()
+    .join(',');
+  return createHash('sha256').update(`${items.length}|${parts}`).digest('hex');
 }
 
 @Injectable()

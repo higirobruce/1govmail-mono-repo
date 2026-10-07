@@ -48,7 +48,7 @@ export class OrgService {
 
     const range = this.windowRange(window);
     const [meetings, docs] = await Promise.all([
-      selectMeetings(this.prisma, institutionId, range),
+      selectMeetings(this.prisma, institutionId, range, userId),
       selectDocumentsAndMinutes(this.prisma, institutionId, range),
     ]);
 

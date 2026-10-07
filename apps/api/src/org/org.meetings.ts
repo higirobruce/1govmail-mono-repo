@@ -40,13 +40,39 @@ function toItems(rows: Array<{
       title: r.title,
       at: r.startAt.toISOString(),
       participantCount: count,
-      // No href: `/calendar?event=${r.id}` resolves the ORGANISER's row via
-      // findFirst({ where: { id, userId } }) — a 404 for everyone else in the
-      // institution. Resolving the caller's own copy by icalUid is the richer
-      // fix and is out of scope for this wave; until then, no dead links.
     });
   }
   return out;
+}
+
+/**
+ * A meeting's row id belongs to whichever mailbox synced it, so linking the
+ * organiser's id 404s for everyone else. Resolve each meeting to the reading
+ * user's OWN copy by `icalUid`; where they hold none, the row stays plain text
+ * rather than becoming a dead link.
+ */
+async function attachOwnHrefs(
+  prisma: any,
+  userId: string,
+  items: OrgItem[],
+  uidByItemId: Map<string, string>,
+): Promise<void> {
+  const uids = [...new Set([...uidByItemId.values()])];
+  if (uids.length === 0) return;
+
+  const mine = await prisma.calendarEvent.findMany({
+    where: { userId, icalUid: { in: uids } },
+    select: { id: true, icalUid: true },
+  });
+  const ownIdByUid = new Map<string, string>(
+    mine.map((r: { id: string; icalUid: string }) => [r.icalUid, r.id]),
+  );
+
+  for (const item of items) {
+    const uid = uidByItemId.get(item.id);
+    const ownId = uid ? ownIdByUid.get(uid) : undefined;
+    if (ownId) item.href = `/calendar?event=${ownId}`;
+  }
 }
 
 /**
@@ -59,6 +85,7 @@ export async function selectMeetings(
   prisma: any,
   institutionId: string,
   range: Range,
+  userId: string,
 ): Promise<{ ahead: OrgItem[]; concluded: OrgItem[] }> {
   const [aheadRows, pastRows] = await Promise.all([
     prisma.calendarEvent.findMany({
@@ -72,5 +99,24 @@ export async function selectMeetings(
       orderBy: { startAt: 'desc' },
     }),
   ]);
-  return { ahead: toItems(aheadRows), concluded: toItems(pastRows) };
+
+  const ahead = toItems(aheadRows);
+  const concluded = toItems(pastRows);
+  const items = [...ahead, ...concluded];
+
+  // Keyed by row id -> icalUid, but only for ids that actually made it into an
+  // item: rows dropped by the attendee threshold or shadowed as a duplicate
+  // get no entry, so they never trigger the href lookup below.
+  const uidByRowId = new Map<string, string>();
+  for (const r of [...aheadRows, ...pastRows]) {
+    if (r.icalUid) uidByRowId.set(r.id, r.icalUid);
+  }
+  const uidByItemId = new Map<string, string>();
+  for (const item of items) {
+    const uid = uidByRowId.get(item.id);
+    if (uid) uidByItemId.set(item.id, uid);
+  }
+  await attachOwnHrefs(prisma, userId, items, uidByItemId);
+
+  return { ahead, concluded };
 }

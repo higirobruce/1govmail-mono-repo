@@ -26,11 +26,23 @@ function makePrisma(rows: any[]) {
   return { calendarEvent: { findMany: jest.fn().mockResolvedValue(rows) } } as any;
 }
 
+/** ahead rows, past rows, then the caller's own copies for the href lookup. */
+function makePrismaSeq(ahead: any[], past: any[], mine: any[] = []) {
+  return {
+    calendarEvent: {
+      findMany: jest.fn()
+        .mockResolvedValueOnce(ahead)
+        .mockResolvedValueOnce(past)
+        .mockResolvedValueOnce(mine),
+    },
+  } as any;
+}
+
 describe('selectMeetings', () => {
   // Review Focus #2 — a missing institution filter is a cross-institution leak.
   it('scopes every query to the institution', async () => {
     const prisma = makePrisma([]);
-    await selectMeetings(prisma, 'risa', range);
+    await selectMeetings(prisma, 'risa', range, 'user-1');
     // A for-of over zero calls would vacuously pass every assertion below,
     // so pin down that both the ahead and past queries actually ran.
     expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(2);
@@ -41,20 +53,23 @@ describe('selectMeetings', () => {
 
   it('keeps an event at the attendee threshold', async () => {
     const prisma = makePrisma([ev()]);
-    const out = await selectMeetings(prisma, 'risa', range);
+    const out = await selectMeetings(prisma, 'risa', range, 'user-1');
     expect(out.ahead).toHaveLength(1);
+    // makePrisma resolves the same fixture row for every call, including the
+    // href lookup, so this row legitimately resolves to its own id.
     expect(out.ahead[0]).toEqual({
       kind: 'meeting',
       id: 'e1',
       title: 'Network readiness review',
       at: '2026-10-08T09:00:00.000Z',
       participantCount: MEETING_MIN_ATTENDEES,
+      href: '/calendar?event=e1',
     });
   });
 
   it('drops an event below the threshold', async () => {
     const prisma = makePrisma([ev({ attendees: belowThreshold })]);
-    const out = await selectMeetings(prisma, 'risa', range);
+    const out = await selectMeetings(prisma, 'risa', range, 'user-1');
     // An empty expectation is satisfied by a stub that never queries at all,
     // so confirm the row was actually fetched and then filtered out.
     expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(2);
@@ -69,7 +84,7 @@ describe('selectMeetings', () => {
       ev({ id: 'c', attendees: 'nonsense' }),
       ev({ id: 'd', attendees: {} }),
     ]);
-    const out = await selectMeetings(prisma, 'risa', range);
+    const out = await selectMeetings(prisma, 'risa', range, 'user-1');
     // Same vacuous-pass risk as above: a no-op stub also yields two empty
     // arrays, so pin down that the rows were fetched and then rejected.
     expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(2);
@@ -82,7 +97,7 @@ describe('selectMeetings', () => {
       ev({ id: 'copy-1', icalUid: 'shared-uid' }),
       ev({ id: 'copy-2', icalUid: 'shared-uid' }),
     ]);
-    const out = await selectMeetings(prisma, 'risa', range);
+    const out = await selectMeetings(prisma, 'risa', range, 'user-1');
     expect(out.ahead).toHaveLength(1);
   });
 
@@ -92,15 +107,50 @@ describe('selectMeetings', () => {
       ev({ id: 'x', icalUid: null }),
       ev({ id: 'y', icalUid: null, title: 'NETWORK READINESS REVIEW' }),
     ]);
-    const out = await selectMeetings(prisma, 'risa', range);
+    const out = await selectMeetings(prisma, 'risa', range, 'user-1');
     expect(out.ahead).toHaveLength(1);
   });
 
   it('separates future meetings from concluded ones', async () => {
     const prisma = makePrisma([]);
-    await selectMeetings(prisma, 'risa', range);
+    await selectMeetings(prisma, 'risa', range, 'user-1');
     const wheres = prisma.calendarEvent.findMany.mock.calls.map((c: any[]) => c[0].where.startAt);
     expect(wheres).toContainEqual({ gte: range.aheadFrom, lte: range.aheadTo });
     expect(wheres).toContainEqual({ gte: range.pastFrom, lt: range.pastTo });
+  });
+
+  it('links a meeting to the reader\'s own copy, not the organiser\'s row', async () => {
+    const prisma = makePrismaSeq(
+      [ev({ id: 'organiser-row', icalUid: 'uid-1' })],
+      [],
+      [{ id: 'my-row', icalUid: 'uid-1' }],
+    );
+
+    const { ahead } = await selectMeetings(prisma, 'risa', range, 'user-1');
+
+    expect(ahead[0].href).toBe('/calendar?event=my-row');
+    // Scoped to the caller, or it resolves somebody else's row.
+    const lookup = prisma.calendarEvent.findMany.mock.calls[2][0];
+    expect(lookup.where.userId).toBe('user-1');
+    expect(lookup.where.icalUid).toEqual({ in: ['uid-1'] });
+  });
+
+  // Review Focus #5
+  it('gives no href when the meeting has no icalUid', async () => {
+    const prisma = makePrismaSeq([ev({ id: 'e1', icalUid: null })], [], []);
+    const { ahead } = await selectMeetings(prisma, 'risa', range, 'user-1');
+    expect(ahead[0].href).toBeUndefined();
+  });
+
+  it('gives no href when the reader holds no copy of the meeting', async () => {
+    const prisma = makePrismaSeq([ev({ id: 'organiser-row', icalUid: 'uid-1' })], [], []);
+    const { ahead } = await selectMeetings(prisma, 'risa', range, 'user-1');
+    expect(ahead[0].href).toBeUndefined();
+  });
+
+  it('does not run the href lookup when nothing has an icalUid', async () => {
+    const prisma = makePrismaSeq([ev({ id: 'e1', icalUid: null })], [], []);
+    await selectMeetings(prisma, 'risa', range, 'user-1');
+    expect(prisma.calendarEvent.findMany).toHaveBeenCalledTimes(2);
   });
 });

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { contentHashOf, OrgNarrativeService } from './org.narrative';
 import type { OrgItem } from './org.types';
 
@@ -147,6 +148,7 @@ describe('OrgNarrativeService', () => {
   });
 
   it('falls back and does NOT cache when the model throws', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     const prisma = makePrisma();
     const ai = { upstream: jest.fn().mockRejectedValue(new Error('model down')) } as any;
 
@@ -154,6 +156,9 @@ describe('OrgNarrativeService', () => {
 
     expect(out![0].body).toContain('1 item');
     expect(prisma.orgDigestNarrative.upsert).not.toHaveBeenCalled();
+    // C2 again: a model failure that generates nothing must never fail silently.
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('falls back when every section fails validation', async () => {
@@ -175,6 +180,9 @@ describe('OrgNarrativeService', () => {
     const written = prisma.orgDigestNarrative.upsert.mock.calls[0][0];
     expect(JSON.parse(written.create.content)[0].heading).toBe('H');
     expect(written.create.model).toBe(process.env.CHAT_MODEL ?? 'qwen3-30b-16k:latest');
+    // The update branch is what every regeneration after the first row writes
+    // through — corrupting it would re-poison the cache-read path silently.
+    expect(JSON.parse(written.update.content)[0].heading).toBe('H');
   });
 
   it('reuses cached sections when the hash matches', async () => {
@@ -189,12 +197,16 @@ describe('OrgNarrativeService', () => {
 
   // Rows written before this change hold prose. They must not break the page.
   it('regenerates when a cached row is not valid JSON', async () => {
+    const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {});
     const prisma = makePrisma({ contentHash: contentHashOf(one), content: 'two plain sentences' });
     const ai = makeAi(sectionJson([{ heading: 'Fresh', body: 'B.', itemRefs: ['meeting:a'] }]));
 
     const out = await new OrgNarrativeService(prisma, ai).get('risa', 'week', one);
 
     expect(out![0].heading).toBe('Fresh');
+    // An unreadable cache row must not fail silently either.
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it('sends the model only titles, dates and counts — never a body', async () => {

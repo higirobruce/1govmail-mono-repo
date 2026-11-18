@@ -10,8 +10,15 @@
  * prerender worker crashes on Radix components mounted in the root layout
  * ("Cannot read properties of null (reading 'useRef')").
  */
+import { GlobalConfirmDialog } from '@/components/ui/confirm-dialog';
+
 export const dynamic = 'force-dynamic';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
-  return <>{children}</>;
+  return (
+    <>
+      {children}
+      <GlobalConfirmDialog />
+    </>
+  );
 }

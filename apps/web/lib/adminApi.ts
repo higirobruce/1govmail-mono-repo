@@ -33,6 +33,107 @@ function getAdminToken(): string | null {
   return null;
 }
 
+export type FieldType = 'text' | 'host' | 'password' | 'boolean' | 'number' | 'select';
+
+export interface ConnectorField {
+  key: string;
+  label: string;
+  type: FieldType;
+  required: boolean;
+  secret?: boolean;
+  help?: string;
+  placeholder?: string;
+  options?: Array<{ value: string; label: string }>;
+  default?: string | number | boolean;
+}
+
+export type CapabilityKey =
+  | 'signatures' | 'identities' | 'serverPrefs' | 'changePassword' | 'twoFactor'
+  | 'structuredSearch' | 'galSearch' | 'freeBusy' | 'attachmentUpload' | 'inviteReply';
+export type CapabilityFlags = Record<CapabilityKey, boolean>;
+
+export interface ConnectorInfo {
+  key: string;
+  label: string;
+  description: string;
+  fields: ConnectorField[];
+  capabilities: CapabilityFlags;
+  available: { ok: true } | { ok: false; reason: string };
+}
+
+export interface InstitutionSummary {
+  id: string;
+  label: string;
+  provider: string;
+  emailDomain: string | null;
+  enabled: boolean;
+  position: number;
+  lastHealthOk: boolean | null;
+  lastHealthAt: string | null;
+}
+
+/** Secret VALUES are never in this payload; `secretsSet` names which are stored. */
+export interface InstitutionDetail extends InstitutionSummary {
+  config: Record<string, unknown>;
+  capabilityOverrides: Partial<Record<CapabilityKey, boolean>>;
+  policy: Record<string, unknown>;
+  secretsSet: string[];
+  createdByAdminId: string | null;
+  updatedByAdminId: string | null;
+  /** Not yet returned by the API: how many people are signed in right now. */
+  activeSessions?: number;
+}
+
+export interface HealthResult {
+  ok: boolean;
+  latencyMs: number;
+  message: string;
+}
+
+export interface Probe {
+  email: string;
+  password: string;
+}
+
+export interface FieldError {
+  field: string;
+  message: string;
+}
+
+export interface CreateInstitutionBody {
+  id: string;
+  label: string;
+  provider: string;
+  emailDomain?: string;
+  config: Record<string, unknown>;
+  secrets?: Record<string, string>;
+  capabilityOverrides?: Partial<Record<CapabilityKey, boolean>>;
+  position?: number;
+  testPassed: boolean;
+}
+
+export interface UpdateInstitutionBody {
+  label?: string;
+  emailDomain?: string;
+  config?: Record<string, unknown>;
+  /** string sets, null clears, omitted or "" keeps. */
+  secrets?: Record<string, string | null>;
+  capabilityOverrides?: Partial<Record<CapabilityKey, boolean>>;
+  position?: number;
+  testPassed?: boolean;
+  saveWithoutTesting?: boolean;
+}
+
+/** A failed admin call. `fieldErrors` carries the server's per-field messages. */
+export class AdminApiError extends Error {
+  fieldErrors: FieldError[];
+  constructor(message: string, fieldErrors: FieldError[] = []) {
+    super(message);
+    this.name = 'AdminApiError';
+    this.fieldErrors = fieldErrors;
+  }
+}
+
 async function request<T>(
   path: string,
   options: RequestInit & { anonymous?: boolean } = {},
@@ -56,7 +157,9 @@ async function request<T>(
       throw new Error('Session expired — please sign in again');
     }
     const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message ?? 'Request failed');
+    const fieldErrors: FieldError[] = Array.isArray(err.errors) ? err.errors : [];
+    const message = Array.isArray(err.message) ? err.message.join('; ') : err.message;
+    throw new AdminApiError(message ?? 'Request failed', fieldErrors);
   }
 
   if (res.status === 204) return undefined as T;
@@ -74,11 +177,36 @@ export const adminApi = {
     logout: () => request<void>('/admin/auth/logout', { method: 'POST' }),
     me: () => request<AdminProfile>('/admin/auth/me'),
   },
-  // Task 9 fills these in.
   connectors: {
-    list: () => request<unknown[]>('/admin/connectors'),
+    list: () => request<ConnectorInfo[]>('/admin/connectors'),
   },
   institutions: {
-    list: () => request<unknown[]>('/admin/institutions'),
+    list: () => request<InstitutionSummary[]>('/admin/institutions'),
+    get: (id: string) => request<InstitutionDetail>(`/admin/institutions/${encodeURIComponent(id)}`),
+    create: (body: CreateInstitutionBody) =>
+      request<InstitutionDetail>('/admin/institutions', { method: 'POST', body: JSON.stringify(body) }),
+    update: (id: string, body: UpdateInstitutionBody) =>
+      request<InstitutionDetail>(`/admin/institutions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    setEnabled: (id: string, enabled: boolean) =>
+      request<{ enabled: boolean; revokedSessions: number }>(
+        `/admin/institutions/${encodeURIComponent(id)}/enabled`,
+        { method: 'POST', body: JSON.stringify({ enabled }) },
+      ),
+    /** Tries the form's values against the real server; persists nothing. */
+    test: (body: {
+      provider: string;
+      config: Record<string, unknown>;
+      secrets?: Record<string, string>;
+      probe: Probe;
+    }) => request<HealthResult>('/admin/institutions/test', { method: 'POST', body: JSON.stringify(body) }),
+    /** Re-tests the SAVED institution and records the outcome. */
+    checkHealth: (id: string, probe: Probe) =>
+      request<HealthResult>(`/admin/institutions/${encodeURIComponent(id)}/health`, {
+        method: 'POST',
+        body: JSON.stringify(probe),
+      }),
   },
 };

@@ -41,6 +41,10 @@ export default function AdminLoginPage() {
     // and the signed-in redirect effect must not fire a second one.
   };
 
+  // Render nothing until the persisted token has been read, and nothing while
+  // a signed-in administrator is being sent on: no one-frame flash of the form.
+  if (!hydrated || (token && !loading)) return null;
+
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4">
       <div className="relative w-full max-w-md">

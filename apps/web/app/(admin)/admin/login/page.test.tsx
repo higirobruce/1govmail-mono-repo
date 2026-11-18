@@ -69,3 +69,13 @@ describe('AdminLoginPage', () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith('/admin'));
   });
 });
+
+describe('AdminLoginPage hydration', () => {
+  it('renders no form before the persisted state has been read', () => {
+    useAdminAuth.setState({ token: 't', admin: { id: 'a1', email: 'it@risa.gov.rw', displayName: 'IT' }, hydrated: false });
+    const hasHydrated = vi.spyOn(useAdminAuth.persist, 'hasHydrated').mockReturnValue(false);
+    const { container } = render(<AdminLoginPage />);
+    expect(container).toBeEmptyDOMElement();
+    hasHydrated.mockRestore();
+  });
+});

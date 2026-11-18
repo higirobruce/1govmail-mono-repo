@@ -1,12 +1,12 @@
 import * as https from 'https';
 import axios from 'axios';
 import { buildZimbraAuthRequest, zimbraAuthSucceeded } from '../../../zimbra/zimbra-auth-request';
-import { ZimbraService } from '../../../zimbra/zimbra.service';
+import { ZIMBRA_DEFAULT_TIMEOUT_MS, ZimbraService } from '../../../zimbra/zimbra.service';
 import { MailProvider } from '../../mail-provider.interface';
 import { MailProviderCapabilities } from '../../provider-types';
 import { ConnectorDefinition, ConnectorField, FieldError, HealthResult } from '../connector.types';
 import {
-  BAD_CREDENTIALS_MESSAGE, DEFAULT_TIMEOUT_MS, baseUrl, classifyNetworkError, hostWithScheme,
+  BAD_CREDENTIALS_MESSAGE, baseUrl, classifyNetworkError, hostWithScheme,
   parseHost, tlsMessage, toBool, toTimeout, unreachableMessage, validateHost, validateTimeout,
 } from './probe-support';
 
@@ -39,7 +39,7 @@ export class ZimbraConnector implements ConnectorDefinition {
       help: 'Host name, optionally with a port (e.g. mail.example.gov.rw:8443).' },
     { key: 'tlsRejectUnauthorized', label: 'Verify TLS certificate', type: 'boolean', required: false, default: true,
       help: 'Turn off only for a lab server with a self-signed certificate.' },
-    { key: 'timeoutMs', label: 'Timeout (ms)', type: 'number', required: false, default: DEFAULT_TIMEOUT_MS },
+    { key: 'timeoutMs', label: 'Timeout (ms)', type: 'number', required: false, default: ZIMBRA_DEFAULT_TIMEOUT_MS },
   ];
 
   constructor(
@@ -60,7 +60,7 @@ export class ZimbraConnector implements ConnectorDefinition {
       ...config,
       host: hostWithScheme(parseHost(config.host)),
       tlsRejectUnauthorized: toBool(config.tlsRejectUnauthorized, true),
-      timeoutMs: toTimeout(config.timeoutMs),
+      timeoutMs: toTimeout(config.timeoutMs, ZIMBRA_DEFAULT_TIMEOUT_MS),
     };
   }
 

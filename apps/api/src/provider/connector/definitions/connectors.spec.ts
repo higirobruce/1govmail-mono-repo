@@ -19,7 +19,7 @@ describe('ZimbraConnector', () => {
     expect(z.fields.map((f) => [f.key, f.type, f.required, f.default])).toEqual([
       ['host', 'host', true, undefined],
       ['tlsRejectUnauthorized', 'boolean', false, true],
-      ['timeoutMs', 'number', false, 30000],
+      ['timeoutMs', 'number', false, 15000],
     ]);
   });
 
@@ -33,7 +33,7 @@ describe('ZimbraConnector', () => {
 
   it('fills defaults on normalize', () => {
     const n = build(jest.fn()).normalize({ host: 'a.b' });
-    expect(n).toMatchObject({ tlsRejectUnauthorized: true, timeoutMs: 30000 });
+    expect(n).toMatchObject({ tlsRejectUnauthorized: true, timeoutMs: 15000 });
   });
 
   it('rejects a missing host by key', () => {

@@ -30,7 +30,7 @@ export interface FieldError {
 export interface ResolvedConnector {
   key: string;
   config: Record<string, unknown>;
-  policy: { timeoutMs: number; retries: number; tlsRejectUnauthorized: boolean };
+  policy: { timeoutMs: number; tlsRejectUnauthorized: boolean };
   capabilities: MailProviderCapabilities;
   /**
    * Only the policy values an administrator actually stored (in `policy` or

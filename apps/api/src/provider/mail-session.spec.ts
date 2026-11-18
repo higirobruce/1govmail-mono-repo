@@ -159,7 +159,7 @@ describe('buildMailSession connector', () => {
     connectorCache.clear();
     connectorCache.set('risa', {
       key: 'zimbra', config: { host: 'x' },
-      policy: { timeoutMs: 5000, retries: 1, tlsRejectUnauthorized: false },
+      policy: { timeoutMs: 5000, tlsRejectUnauthorized: false },
       capabilities: { ...connectorCache.defaultsFor('zimbra').capabilities, freeBusy: false },
     });
     const s = buildMailSession(zimbraUser);
@@ -171,7 +171,7 @@ describe('buildMailSession connector', () => {
   it('ignores a cached entry whose connector key does not match the user\'s provider', () => {
     connectorCache.clear();
     connectorCache.set('risa', {
-      key: 'ews', config: {}, policy: { timeoutMs: 1, retries: 0, tlsRejectUnauthorized: true },
+      key: 'ews', config: {}, policy: { timeoutMs: 1, tlsRejectUnauthorized: true },
       capabilities: connectorCache.defaultsFor('ews').capabilities,
     });
     expect(buildMailSession(zimbraUser).connector!.key).toBe('zimbra');

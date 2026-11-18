@@ -38,13 +38,14 @@ describe('connectorCache', () => {
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     await connectorCache.refresh();
     const missing = buildMailSession({ ...user, institutionId: 'deleted-row' }).connector!;
-    expect(missing.policy).toEqual({ timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true });
+    // Zimbra's declared default is its real 15 s client timeout, not the probe's 30 s.
+    expect(missing.policy).toEqual({ timeoutMs: 15000, tlsRejectUnauthorized: true });
     expect(missing.capabilities.freeBusy).toBe(true);
 
     // An entry with an empty config.
     connectorCache.set('risa', {
       key: 'zimbra', config: {}, capabilities: missing.capabilities,
-      policy: { timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true },
+      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
     });
     expect(() => buildMailSession(user)).not.toThrow();
 

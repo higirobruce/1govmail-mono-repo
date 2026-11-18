@@ -1,13 +1,23 @@
 import axios from 'axios';
-import { ZimbraService } from './zimbra.service';
+import { ZIMBRA_DEFAULT_TIMEOUT_MS, ZimbraService } from './zimbra.service';
+import { ZimbraConnector } from '../provider/connector/definitions/zimbra.connector';
 import { ResolvedConnector } from '../provider/connector/connector.types';
 
 const caps = new ZimbraService().capabilities;
 const connector = (explicit?: ResolvedConnector['explicit']): ResolvedConnector => ({
   key: 'zimbra', config: {}, capabilities: caps, explicit,
-  policy: { timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true },
+  policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
 });
 const session = (c?: ResolvedConnector) => ({ host: 'mail.risa.gov.rw', email: 'a@risa.gov.rw', authToken: 't', connector: c });
+
+describe('Zimbra declared timeout default', () => {
+  it('is 15000: what the client really uses, so saving an untouched form field is a no-op', () => {
+    const def = new ZimbraConnector(new ZimbraService());
+    expect(ZIMBRA_DEFAULT_TIMEOUT_MS).toBe(15000);
+    expect(def.fields.find((f) => f.key === 'timeoutMs')!.default).toBe(15000);
+    expect(def.normalize({ host: 'mail.risa.gov.rw' }).timeoutMs).toBe(15000);
+  });
+});
 
 describe('Zimbra client honours the institution policy', () => {
   let create: jest.SpyInstance;

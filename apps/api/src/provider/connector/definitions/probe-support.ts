@@ -51,9 +51,9 @@ export function toBool(v: unknown, fallback: boolean): boolean {
   return fallback;
 }
 
-export function toTimeout(v: unknown): number {
+export function toTimeout(v: unknown, fallback: number = DEFAULT_TIMEOUT_MS): number {
   const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
-  return typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : DEFAULT_TIMEOUT_MS;
+  return typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : fallback;
 }
 
 export function validateHost(config: Record<string, unknown>): FieldError[] {

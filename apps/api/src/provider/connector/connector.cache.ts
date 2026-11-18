@@ -12,7 +12,6 @@ export const CONNECTOR_CACHE_TTL_MS = 30_000;
 
 const DEFAULT_POLICY: ResolvedConnector['policy'] = {
   timeoutMs: 30_000,
-  retries: 0,
   tlsRejectUnauthorized: true,
 };
 
@@ -152,7 +151,6 @@ export class ConnectorCacheStore {
   private policyFor(policy: Record<string, unknown>, config: Record<string, unknown>) {
     return {
       timeoutMs: num(policy.timeoutMs ?? config.timeoutMs, DEFAULT_POLICY.timeoutMs),
-      retries: num(policy.retries, DEFAULT_POLICY.retries),
       tlsRejectUnauthorized: bool(
         policy.tlsRejectUnauthorized ?? config.tlsRejectUnauthorized,
         DEFAULT_POLICY.tlsRejectUnauthorized,

@@ -103,7 +103,7 @@ describe('EwsTransport.call', () => {
     const t = new EwsTransport(post);
     const connector = (config: Record<string, unknown>) => ({
       key: 'ews', config,
-      policy: { timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true },
+      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
       capabilities: {} as any,
     });
     await t.call(session({ connector: connector({ ewsPath: '/custom/ews.asmx' }) }), '<body/>');
@@ -117,7 +117,7 @@ describe('EwsTransport.call', () => {
   describe('connector policy', () => {
     const conn = (explicit?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean }) => ({
       key: 'ews', config: {}, capabilities: {} as any, explicit,
-      policy: { timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true },
+      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
     });
 
     it('defaults: verified TLS agent and no timeout, exactly as before', async () => {

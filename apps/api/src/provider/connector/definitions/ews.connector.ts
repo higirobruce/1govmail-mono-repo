@@ -3,7 +3,7 @@ import { BadRequestException } from '@nestjs/common';
 import { EwsService } from '../../../ews/ews.service';
 import { deriveNtlmUsername } from '../../../ews/ews-login';
 import { getFolderEnvelope } from '../../../ews/ews-envelopes';
-import { NtlmPoster, inspectEwsXml, splitNtlmUsername } from '../../../ews/ews-transport';
+import { NtlmPoster, inspectEwsXml, isEwsGetFolderSuccess, splitNtlmUsername } from '../../../ews/ews-transport';
 import { MailProvider } from '../../mail-provider.interface';
 import { MailProviderCapabilities } from '../../provider-types';
 import { ConnectorDefinition, ConnectorField, FieldError, HealthResult } from '../connector.types';
@@ -51,6 +51,14 @@ export class EwsConnector implements ConnectorDefinition {
 
   private unavailableReason(): string {
     return 'Mail provider "ews" is not supported on this server: MAIL_CRED_KEY is not set, so Exchange mailbox credentials cannot be stored.';
+  }
+
+  /** The NTLM domain also lives in the legacy `ewsDomain` column read at login. */
+  legacyColumns(config: Record<string, unknown>): { host: string; ewsDomain: string | null } {
+    return {
+      host: String(config.host ?? ''),
+      ewsDomain: typeof config.ntlmDomain === 'string' ? config.ntlmDomain : null,
+    };
   }
 
   normalize(config: Record<string, unknown>): Record<string, unknown> {
@@ -120,9 +128,14 @@ export class EwsConnector implements ConnectorDefinition {
 
       if (res.statusCode >= 200 && res.statusCode < 300) {
         const fault = inspectEwsXml(res.body);
-        return fault
-          ? done(false, `Signed in, but Exchange reported an error (${fault.responseCode ?? 'SOAP fault'}).`)
-          : done(true, 'Connected and signed in to Exchange.');
+        if (fault) {
+          return done(false, `Signed in, but Exchange reported an error (${fault.responseCode ?? 'SOAP fault'}).`);
+        }
+        // A 2xx is not proof of Exchange: a captive portal or login page
+        // answers 200 too. Only a real GetFolder SOAP response counts.
+        return isEwsGetFolderSuccess(res.body)
+          ? done(true, 'Connected and signed in to Exchange.')
+          : done(false, `${c.host} answered, but not with an Exchange Web Services response. Check the host and EWS path (${c.ewsPath}); a proxy or sign-in page may be in the way.`);
       }
       if (res.statusCode === 401) {
         // Header names arrive lowercased from node's http parser.

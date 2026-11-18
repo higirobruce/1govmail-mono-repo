@@ -189,6 +189,27 @@ export function inspectEwsXml(xml: string): EwsResponseError | null {
 }
 
 /**
+ * True only when `xml` is a real EWS `GetFolderResponse` carrying at least one
+ * Success/Warning response message. A captive portal, a login page or any other
+ * 2xx that is not an Exchange SOAP answer is false, so callers that must not
+ * mistake "something answered" for "Exchange answered" (the connection test)
+ * can tell them apart. Fault/Error bodies are false too.
+ */
+export function isEwsGetFolderSuccess(xml: string): boolean {
+  let tree: any;
+  try {
+    tree = parseEws(xml);
+  } catch {
+    return false;
+  }
+  if (findNode(tree, (n) => n.GetFolderResponse !== undefined) === undefined) return false;
+  return findNode(
+    tree,
+    (n) => n['@_ResponseClass'] === 'Success' || n['@_ResponseClass'] === 'Warning',
+  ) !== undefined;
+}
+
+/**
  * The single error-mapping funnel for the whole EWS provider. Always throws.
  *
  *  - a network/transport error       → BadGatewayException (summarised, never

@@ -5,6 +5,12 @@ import { MemoryConnector } from './memory.connector';
 const probe = { email: 'a@risa.gov.rw', password: 'hunter2' };
 const caps = { structuredSearch: true } as any;
 
+const GET_FOLDER_OK = `<?xml version="1.0"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<m:GetFolderResponse xmlns:m="http://schemas.microsoft.com/exchange/services/2006/messages" xmlns:t="http://schemas.microsoft.com/exchange/services/2006/types">
+<m:ResponseMessages><m:GetFolderResponseMessage ResponseClass="Success"><m:ResponseCode>NoError</m:ResponseCode>
+<m:Folders><t:Folder><t:DisplayName>Inbox</t:DisplayName></t:Folder></m:Folders></m:GetFolderResponseMessage></m:ResponseMessages>
+</m:GetFolderResponse></s:Body></s:Envelope>`;
+
 function failing(code: string | undefined, extra: Record<string, unknown> = {}) {
   return Object.assign(new Error(`boom ${probe.password}`), { code, ...extra });
 }
@@ -144,7 +150,7 @@ describe('EwsConnector', () => {
       expect(opts.url).toBe('https://webmail.minaffet.gov.rw/EWS/Exchange.asmx');
       expect(opts.agent.options.rejectUnauthorized).toBe(true);
       const destroy = jest.spyOn(opts.agent, 'destroy');
-      cb(null, { statusCode: 200, body: '<ok/>', headers: {} });
+      cb(null, { statusCode: 200, body: GET_FOLDER_OK, headers: {} });
       agent.__destroy = destroy;
     });
     const r = await build(post).testConnection(cfg, {}, probe);
@@ -153,10 +159,33 @@ describe('EwsConnector', () => {
     expect(agent.__destroy).toHaveBeenCalled();
   });
 
+  it('does not report success for a 2xx that is not an Exchange SOAP response', async () => {
+    const bodies = [
+      '<html><body>Please sign in to the guest network</body></html>',
+      '',
+      '<ok/>',
+      'not xml at all',
+      '<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body/></s:Envelope>',
+    ];
+    for (const body of bodies) {
+      const r = await build(poster((_o, cb) => cb(null, { statusCode: 200, body, headers: {} }))).testConnection(cfg, {}, probe);
+      expect(r.ok).toBe(false);
+      expect(r.message).not.toMatch(/Connected and signed in/);
+      expect(r.message).toMatch(/Exchange Web Services/);
+    }
+  });
+
+  it('still reports a 200 SOAP error body as a failure, and a Warning response as success', async () => {
+    const err = GET_FOLDER_OK.replace('Success', 'Error').replace('NoError', 'ErrorAccessDenied');
+    const warn = GET_FOLDER_OK.replace('Success', 'Warning');
+    expect((await build(poster((_o, cb) => cb(null, { statusCode: 200, body: err, headers: {} }))).testConnection(cfg, {}, probe)).ok).toBe(false);
+    expect((await build(poster((_o, cb) => cb(null, { statusCode: 200, body: warn, headers: {} }))).testConnection(cfg, {}, probe)).ok).toBe(true);
+  });
+
   it('honours tlsRejectUnauthorized=false on the probe agent', async () => {
     const post = poster((opts, cb) => {
       expect(opts.agent.options.rejectUnauthorized).toBe(false);
-      cb(null, { statusCode: 200, body: '<ok/>', headers: {} });
+      cb(null, { statusCode: 200, body: GET_FOLDER_OK, headers: {} });
     });
     expect((await build(post).testConnection({ ...cfg, tlsRejectUnauthorized: false }, {}, probe)).ok).toBe(true);
   });

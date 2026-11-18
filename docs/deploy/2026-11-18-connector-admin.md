@@ -2,7 +2,7 @@
 
 Run by a human, once per VM, in order. Do `10.10.94.154` completely, then `10.10.94.155`.
 
-**Stop rule: if step 7 (normal user login) fails on `.154`, stop. Do not proceed to `.155`.** Roll `.154` back first.
+**Stop rule: if step 7 (normal user login) fails on `.154`, stop. Do not proceed to `.155`.** Roll `.154` back first. If step 7 fails on `.155`, `.155` must be rolled back too (it is not left running the new build because `.154` passed).
 
 | VM | Layout |
 |----|--------|
@@ -135,6 +135,8 @@ Sign in, then confirm:
 **What records a history row.** Only a test run from the **detail page of a saved institution, with its connection settings unchanged**, records a row in "Check history". Click **Test connection** there. A test run from the unsaved "New institution" form, or after you have edited connection settings, persists nothing and adds no row. Do not read a missing row after those as a bug.
 
 > **WARNING: account lockout.** Zimbra and Active Directory lockout policies can disable a real person's account after a few failed attempts. For the wrong-password check, use a **designated test mailbox only, never a real user's**, and make **exactly one** wrong attempt.
+
+The test mailbox is designated by the institution's mail administrator (RISA IT for RISA, the MINAFFET mail administrator for MINAFFET), not chosen by whoever runs this checklist; if the institution has none, ask them to create one, and if they cannot, skip the wrong-password half (step 6b) rather than using a real person's mailbox, and record that it was skipped.
 
 a. Open RISA. Enter a **designated test mailbox** with its correct password and click **Test connection**. Expect success, a latency, and a new row in "Check history" (Passed).
 

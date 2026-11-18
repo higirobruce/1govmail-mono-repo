@@ -78,7 +78,6 @@ export interface InstitutionSummary {
 export interface InstitutionDetail extends InstitutionSummary {
   config: Record<string, unknown>;
   capabilityOverrides: Partial<Record<CapabilityKey, boolean>>;
-  policy: Record<string, unknown>;
   secretsSet: string[];
   createdByAdminId: string | null;
   updatedByAdminId: string | null;

@@ -23,7 +23,6 @@ interface InstitutionRow {
   provider: string;
   config: unknown;
   capabilityOverrides: unknown;
-  policy: unknown;
 }
 
 interface Source {
@@ -162,12 +161,13 @@ export class ConnectorCacheStore {
       const capabilities = Object.fromEntries(
         Object.entries(effective).map(([k, v]) => [k, v === true]),
       ) as unknown as MailProviderCapabilities;
-      const stored = asRecord(row.policy);
+      // Connection policy travels in `config`, through the connector's
+      // declared fields. `Institution.policy` is reserved and is NOT read.
       const storedConfig = asRecord(row.config);
       const explicit: NonNullable<ResolvedConnector['explicit']> = {};
-      const t = stored.timeoutMs ?? storedConfig.timeoutMs;
+      const t = storedConfig.timeoutMs;
       if (typeof t === 'number' && Number.isFinite(t) && t > 0) explicit.timeoutMs = t;
-      const tls = stored.tlsRejectUnauthorized ?? storedConfig.tlsRejectUnauthorized;
+      const tls = storedConfig.tlsRejectUnauthorized;
       if (typeof tls === 'boolean') explicit.tlsRejectUnauthorized = tls;
       return { key: row.provider, config, capabilities, explicit };
     } catch {

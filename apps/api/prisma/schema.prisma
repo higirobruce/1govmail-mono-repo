@@ -87,6 +87,9 @@ model Institution {
   config              Json      @default("{}")
   secrets             String?
   capabilityOverrides Json      @default("{}")
+  // RESERVED and currently unwritten: no DTO writes it and nothing reads it.
+  // Connection policy (timeoutMs, tlsRejectUnauthorized) travels in `config`
+  // via the connector's declared fields. Do not assume this column carries settings.
   policy              Json      @default("{}")
   lastHealthOk        Boolean?
   lastHealthAt        DateTime?

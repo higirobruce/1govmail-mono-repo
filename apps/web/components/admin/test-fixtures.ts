@@ -52,7 +52,6 @@ export const minaffetDetail: InstitutionDetail = {
   lastHealthAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
   config: { host: 'webmail.minaffet.gov.rw', ntlmDomain: 'MINAFFET', version: '2016', timeoutSec: 30 },
   capabilityOverrides: {},
-  policy: {},
   secretsSet: ['clientSecret'],
   createdByAdminId: 'a1',
   updatedByAdminId: 'a1',

@@ -75,12 +75,12 @@ describe('connectorCache', () => {
   }
 
   it('serves a saved policy change after invalidate + refresh, without a re-login', async () => {
-    const prisma = fakePrisma([row({ policy: { timeoutMs: 30000 } })]);
+    const prisma = fakePrisma([row({ config: { host: 'mail.risa.gov.rw', timeoutMs: 30000 } })]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     await connectorCache.refresh();
     expect(buildMailSession(user).connector!.explicit!.timeoutMs).toBe(30000);
 
-    prisma.state.rows = [row({ policy: { timeoutMs: 5000 } })];
+    prisma.state.rows = [row({ config: { host: 'mail.risa.gov.rw', timeoutMs: 5000 } })];
     connectorCache.invalidate('risa');
     // Stale beats fail-open: the old entry serves until the reload lands.
     expect(connectorCache.get('risa')!.explicit!.timeoutMs).toBe(30000);
@@ -92,13 +92,14 @@ describe('connectorCache', () => {
     const prisma = fakePrisma([
       row({ id: 'plain' }),
       row({ id: 'tuned', config: { host: 'h', timeoutMs: 5000, tlsRejectUnauthorized: false } }),
-      row({ id: 'viaPolicy', policy: { timeoutMs: 8000 } }),
+      row({ id: 'reservedPolicy', policy: { timeoutMs: 8000, tlsRejectUnauthorized: false } }),
     ]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     await connectorCache.refresh();
     expect(connectorCache.get('plain')!.explicit).toEqual({});
     expect(connectorCache.get('tuned')!.explicit).toEqual({ timeoutMs: 5000, tlsRejectUnauthorized: false });
-    expect(connectorCache.get('viaPolicy')!.explicit).toEqual({ timeoutMs: 8000 });
+    // The `policy` column is reserved: a value in it must never take effect.
+    expect(connectorCache.get('reservedPolicy')!.explicit).toEqual({});
   });
 
   it('merges capability overrides one-directionally', async () => {
@@ -111,7 +112,7 @@ describe('connectorCache', () => {
   });
 
   it('keeps the last good values when a refresh read fails', async () => {
-    const prisma = fakePrisma([row({ policy: { timeoutMs: 5000 } })]);
+    const prisma = fakePrisma([row({ config: { host: 'mail.risa.gov.rw', timeoutMs: 5000 } })]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     await connectorCache.refresh();
     prisma.institution.findMany.mockRejectedValueOnce(new Error('db down'));
@@ -120,11 +121,11 @@ describe('connectorCache', () => {
   });
 
   it('does not let an in-flight refresh resurrect a value invalidated while it read', async () => {
-    const prisma = fakePrisma([row({ policy: { timeoutMs: 5000 } })]);
+    const prisma = fakePrisma([row({ config: { host: 'mail.risa.gov.rw', timeoutMs: 5000 } })]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     let release!: () => void;
     prisma.institution.findMany.mockImplementationOnce(async () => {
-      const stale = [row({ policy: { timeoutMs: 1111 } })];
+      const stale = [row({ config: { host: 'mail.risa.gov.rw', timeoutMs: 1111 } })];
       await new Promise<void>((r) => (release = r));
       return stale;
     });

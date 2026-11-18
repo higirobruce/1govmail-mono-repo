@@ -155,6 +155,9 @@ export class AdminInstitutionsService {
         emailDomain,
         config: this.publicConfig(def, config),
         secretsChanged: Object.keys(secretValues).length > 0,
+        // The server cannot verify the client's `testPassed`; record that the
+        // save leaned on it so a later audit can tell it from a verified one.
+        testBacking: 'client_reported_pass',
       });
       return await this.detail(row);
     } catch (err) {
@@ -212,9 +215,13 @@ export class AdminInstitutionsService {
 
     // An enabled institution whose connection settings changed must have been
     // tested (or the administrator must say so explicitly).
-    if ((configChanged || secretsChanged) && row.enabled && !dto.saveWithoutTesting && dto.testPassed !== true) {
+    const gateApplies = (configChanged || secretsChanged) && row.enabled;
+    if (gateApplies && !dto.saveWithoutTesting && dto.testPassed !== true) {
       throw new BadRequestException(TEST_FIRST);
     }
+    // What backed this save: no gate to pass; an explicit administrator
+    // override; or a pass the client reported (the server cannot verify it).
+    const testBacking = !gateApplies ? 'not_required' : dto.saveWithoutTesting ? 'overridden' : 'client_reported_pass';
 
     let saved;
     try {
@@ -227,7 +234,7 @@ export class AdminInstitutionsService {
     }
     connectorCache.invalidate(id);
     const changes = this.diff(before, this.snapshot(def, saved));
-    await this.record('INSTITUTION_UPDATED', admin, id, { changes, secretsChanged });
+    await this.record('INSTITUTION_UPDATED', admin, id, { changes, secretsChanged, testBacking });
     return this.detail(saved);
   }
 
@@ -401,10 +408,9 @@ export class AdminInstitutionsService {
 
   /** Legacy columns the login path still reads, kept in lockstep with config. */
   private legacyColumns(def: ConnectorDefinition, config: Record<string, unknown>) {
-    return {
-      host: String(config.host ?? ''),
-      ewsDomain: def.key === 'ews' && typeof config.ntlmDomain === 'string' ? config.ntlmDomain : null,
-    };
+    // The connector declares its own mapping; absent that, the conventional
+    // `host` field fills the host column and there is no NTLM domain.
+    return def.legacyColumns?.(config) ?? { host: String(config.host ?? ''), ewsDomain: null };
   }
 
   // Secrets: one JSON object, encrypted as a unit.
@@ -519,7 +525,6 @@ export class AdminInstitutionsService {
       ...this.toSummary(r, activeSessions),
       config: def ? this.publicConfig(def, config) : config,
       capabilityOverrides: r.capabilityOverrides ?? {},
-      policy: r.policy ?? {},
       secretsSet: this.secretsSet(r),
       createdByAdminId: r.createdByAdminId ?? null,
       updatedByAdminId: r.updatedByAdminId ?? null,

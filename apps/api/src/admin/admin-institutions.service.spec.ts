@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { SecretCrypto } from '../common/crypto/secret-crypto';
 import { ConnectorRegistry } from '../provider/connector/connector.registry';
-import { ConnectorDefinition } from '../provider/connector/connector.types';
+import { ConnectorDefinition, ConnectorField } from '../provider/connector/connector.types';
 import { ZimbraConnector } from '../provider/connector/definitions/zimbra.connector';
 import { AdminInstitutionsService } from './admin-institutions.service';
 
@@ -20,7 +20,7 @@ class SecretStubConnector implements ConnectorDefinition {
   label = 'Stub';
   description = 'test';
   capabilities: any = CAPS;
-  fields = [
+  fields: ConnectorField[] = [
     { key: 'host', label: 'Host', type: 'host' as const, required: true },
     { key: 'clientSecret', label: 'Client secret', type: 'password' as const, required: false, secret: true },
   ];
@@ -522,5 +522,75 @@ describe('connectors, health and audit', () => {
     const rows = await service.auditLog();
     expect(prisma.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { adminUserId: { not: null } } }));
     expect(rows.map((r: any) => r.id)).toEqual(['2']);
+  });
+});
+
+describe('final review fixes', () => {
+  class NtlmishConnector extends SecretStubConnector {
+    key = 'ntlmish';
+    fields: ConnectorField[] = [
+      { key: 'host', label: 'Host', type: 'host' as const, required: true },
+      { key: 'ntlmDomain', label: 'Domain', type: 'text' as const, required: false },
+    ];
+    legacyColumns(c: Record<string, unknown>) {
+      return { host: `legacy:${String(c.host)}`, ewsDomain: String(c.ntlmDomain) };
+    }
+  }
+  /** Same shape as NtlmishConnector but key 'ews' and NO declaration. */
+  class UndeclaredEws extends SecretStubConnector {
+    key = 'ews';
+    fields: ConnectorField[] = [
+      { key: 'host', label: 'Host', type: 'host' as const, required: true },
+      { key: 'ntlmDomain', label: 'Domain', type: 'text' as const, required: false },
+    ];
+  }
+  const build = (...defs: ConnectorDefinition[]) => {
+    const prisma = makePrisma();
+    const audit = { record: jest.fn(async () => undefined) } as any;
+    const service = new AdminInstitutionsService(prisma, new ConnectorRegistry(defs), audit, new SecretCrypto('k'));
+    return { prisma, audit, service };
+  };
+
+  it('fills the legacy columns from the connector\'s own declaration, whatever its key', async () => {
+    const { prisma, service } = build(new NtlmishConnector());
+    await service.create(admin, {
+      id: 'n1', label: 'N', provider: 'ntlmish', emailDomain: 'n.example.com',
+      config: { host: 'h', ntlmDomain: 'DOM' }, testPassed: true,
+    });
+    expect(prisma.institutions.get('n1')).toMatchObject({ host: 'legacy:h', ewsDomain: 'DOM' });
+    await service.update(admin, 'n1', { config: { ntlmDomain: 'DOM2' }, saveWithoutTesting: true });
+    expect(prisma.institutions.get('n1')).toMatchObject({ host: 'legacy:h', ewsDomain: 'DOM2' });
+  });
+
+  it('does not special-case the key "ews": with no declaration, host comes from config and ewsDomain is null', async () => {
+    const { prisma, service } = build(new UndeclaredEws());
+    await service.create(admin, {
+      id: 'e1', label: 'E', provider: 'ews', emailDomain: 'e.example.com',
+      config: { host: 'h', ntlmDomain: 'DOM' }, testPassed: true,
+    });
+    expect(prisma.institutions.get('e1')).toMatchObject({ host: 'h', ewsDomain: null });
+  });
+
+  it('never returns the reserved policy column', async () => {
+    const { service, risa, row } = make();
+    const created = await service.create(admin, risa);
+    row('risa').policy = { timeoutMs: 1 };
+    expect(created).not.toHaveProperty('policy');
+    expect(await service.findOne('risa')).not.toHaveProperty('policy');
+  });
+
+  it('audits whether a save was backed by a reported test or an override', async () => {
+    const { service, audit, risa } = make();
+    const meta = (action: string, n = 0) =>
+      audit.record.mock.calls.filter((c: any[]) => c[0] === action)[n][1].metadata;
+    await service.create(admin, risa);
+    expect(meta('INSTITUTION_CREATED').testBacking).toBe('client_reported_pass');
+
+    await service.update(admin, 'risa', { config: { host: 'a.host' }, testPassed: true });
+    await service.update(admin, 'risa', { config: { host: 'b.host' }, saveWithoutTesting: true });
+    await service.update(admin, 'risa', { label: 'Renamed' });
+    expect([0, 1, 2].map((i) => meta('INSTITUTION_UPDATED', i).testBacking)).toEqual([
+      'client_reported_pass', 'overridden', 'not_required',
+    ]);
   });
 });

@@ -33,7 +33,7 @@ export function ConnectionTestPanel({ onTest, result, stale, busy, hint }: {
           <Label htmlFor="probe-email" className="text-xs font-medium text-muted-foreground uppercase tracking-wider">
             Test mailbox
           </Label>
-          <Input id="probe-email" type="email" placeholder="it.support@risa.gov.rw" value={email}
+          <Input id="probe-email" type="email" autoComplete="off" placeholder="it.support@risa.gov.rw" value={email}
             onChange={(e) => setEmail(e.target.value)} disabled={busy} />
         </div>
         <div className="space-y-1.5">

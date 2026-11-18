@@ -216,7 +216,7 @@ export function InstitutionEditor({ mode, connectors, connectorsLoading, initial
 
       <Section title="Institution">
         <TextField id="label" label="Institution name" error={errors.label}>
-          <Input id="label" value={label} placeholder="Ministry of Foreign Affairs (MINAFFET)"
+          <Input id="label" autoComplete="off" value={label} placeholder="Ministry of Foreign Affairs (MINAFFET)"
             aria-invalid={Boolean(errors.label)} onChange={(e) => onLabel(e.target.value)} />
         </TextField>
         {editing ? (
@@ -226,13 +226,13 @@ export function InstitutionEditor({ mode, connectors, connectorsLoading, initial
           </div>
         ) : (
           <TextField id="id" label="Id" error={errors.id} hint="Lowercase letters, digits and hyphens. Cannot be changed later.">
-            <Input id="id" value={id} placeholder="minaffet" aria-invalid={Boolean(errors.id)}
+            <Input id="id" autoComplete="off" value={id} placeholder="minaffet" aria-invalid={Boolean(errors.id)}
               onChange={(e) => { setIdTouched(true); setId(e.target.value); }} />
           </TextField>
         )}
         <TextField id="emailDomain" label="Email domain" error={errors.emailDomain}
           hint="Users signing in with this domain are sent to this institution.">
-          <Input id="emailDomain" value={emailDomain} placeholder="risa.gov.rw"
+          <Input id="emailDomain" autoComplete="off" value={emailDomain} placeholder="risa.gov.rw"
             aria-invalid={Boolean(errors.emailDomain)} onChange={(e) => setEmailDomain(e.target.value)} />
         </TextField>
       </Section>

@@ -72,6 +72,11 @@ export class MemoryMailProvider implements MailProvider {
     serverPrefs: true,
     changePassword: true,
     twoFactor: true,
+    structuredSearch: true,
+    galSearch: false,
+    freeBusy: false,
+    attachmentUpload: false,
+    inviteReply: false,
   };
 
   constructor(private readonly store: MemoryStore) {}

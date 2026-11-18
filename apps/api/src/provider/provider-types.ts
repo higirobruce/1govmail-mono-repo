@@ -216,4 +216,9 @@ export interface ProviderSignature {
 export interface MailProviderCapabilities {
   signatures: boolean; identities: boolean; serverPrefs: boolean;
   changePassword: boolean; twoFactor: boolean;
+  // Connector-level capabilities. An administrator may switch one OFF for a
+  // connection but never on beyond what the connector declares (see
+  // ConnectorRegistry.effectiveCapabilities).
+  structuredSearch: boolean; galSearch: boolean; freeBusy: boolean;
+  attachmentUpload: boolean; inviteReply: boolean;
 }

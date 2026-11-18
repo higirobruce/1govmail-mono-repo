@@ -4,6 +4,11 @@ import { EwsModule } from '../ews/ews.module';
 import { MailProviderResolver } from './mail-provider.resolver';
 import { MemoryStore } from './memory/memory-store';
 import { MemoryMailProvider } from './memory/memory-mail.provider';
+import { ZimbraService } from '../zimbra/zimbra.service';
+import { EwsService } from '../ews/ews.service';
+import { ConnectorRegistry } from './connector/connector.registry';
+import { CONNECTOR_DEFINITIONS } from './connector/connector.types';
+import { legacyDefinitions } from './connector/legacy-definitions';
 
 /**
  * The provider layer's Nest surface. Feature modules import THIS (not
@@ -28,8 +33,18 @@ import { MemoryMailProvider } from './memory/memory-mail.provider';
       useFactory: (store: MemoryStore) => new MemoryMailProvider(store),
       inject: [MemoryStore],
     },
+    // THE place a connector is registered. Task 4 replaces this factory with
+    // the real definition classes (`useFactory: (...defs) => defs`), one
+    // entry per connector; adding Gmail later is one more entry here.
+    {
+      provide: CONNECTOR_DEFINITIONS,
+      useFactory: (z: ZimbraService, m: MemoryMailProvider, e: EwsService) =>
+        legacyDefinitions(z, m, e),
+      inject: [ZimbraService, MemoryMailProvider, EwsService],
+    },
+    ConnectorRegistry,
     MailProviderResolver,
   ],
-  exports: [MailProviderResolver],
+  exports: [MailProviderResolver, ConnectorRegistry],
 })
 export class ProviderModule {}

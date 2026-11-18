@@ -297,6 +297,11 @@ describe('SettingsService getSettings', () => {
       serverPrefs: true,
       changePassword: true,
       twoFactor: true,
+      structuredSearch: true,
+      galSearch: true,
+      freeBusy: true,
+      attachmentUpload: true,
+      inviteReply: true,
     });
   });
 

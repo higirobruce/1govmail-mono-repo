@@ -130,6 +130,11 @@ export class EwsService implements MailProvider {
     serverPrefs: false,
     changePassword: false,
     twoFactor: false,
+    structuredSearch: true,
+    galSearch: true,
+    freeBusy: true,
+    attachmentUpload: true,
+    inviteReply: true,
   };
 
   private readonly logger = new Logger(EwsService.name);

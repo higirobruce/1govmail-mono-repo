@@ -65,7 +65,7 @@ describe('EwsService', () => {
 
   describe('metadata', () => {
     beforeEach(withKey);
-    it('names itself ews with all settings capabilities off', () => {
+    it('names itself ews with all settings capabilities off (connector capabilities on)', () => {
       const s = new EwsService();
       expect(s.name).toBe('ews');
       expect(s.capabilities).toEqual({
@@ -74,6 +74,11 @@ describe('EwsService', () => {
         serverPrefs: false,
         changePassword: false,
         twoFactor: false,
+        structuredSearch: true,
+        galSearch: true,
+        freeBusy: true,
+        attachmentUpload: true,
+        inviteReply: true,
       });
     });
   });

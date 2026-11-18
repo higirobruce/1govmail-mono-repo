@@ -93,6 +93,11 @@ export class ZimbraService implements MailProvider {
     serverPrefs: true,
     changePassword: true,
     twoFactor: true,
+    structuredSearch: true,
+    galSearch: true,
+    freeBusy: true,
+    attachmentUpload: true,
+    inviteReply: true,
   } as const;
 
   private readonly logger = new Logger(ZimbraService.name);

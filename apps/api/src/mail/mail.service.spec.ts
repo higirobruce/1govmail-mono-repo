@@ -93,7 +93,7 @@ describe('MailService.enforceSenderRules', () => {
   // session itself via buildMailSession.
   const user = {
     zimbraHost: 'mail.example.com', email: 'u@example.com',
-    authToken: 'tok', csrfToken: 'csrf', provider: 'zimbra',
+    authToken: 'tok', csrfToken: 'csrf', provider: 'zimbra', institutionId: null,
   };
   const message = { id: 'm1', zimbraId: 'z1', fromEmail: 'spam@evil.com', folderId: 'inbox-id' };
 
@@ -1483,7 +1483,7 @@ describe('MailService.sendMessage body formatting', () => {
     });
 
     expect(zimbra.sendMessage).toHaveBeenCalledWith(
-      { host: 'mail.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf' },
+      { host: 'mail.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf', connector: expect.any(Object) },
       expect.objectContaining({
         body: '<p>Hello</p><ul><li>a</li><li>b</li></ul><p><br></p><div data-sig="1"><p>Bruce — RISA</p></div>',
       }),

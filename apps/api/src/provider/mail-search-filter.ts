@@ -27,6 +27,13 @@ export function isEmptyFilter(f: MailSearchFilter): boolean {
   );
 }
 
+/** The free-text terms of a filter (keyword, subject, sender, recipient), for
+ *  the plain `searchMessages` fallback when structured search is switched off.
+ *  Dates, folder and flag constraints have no text form and are dropped. */
+export function textQueryFromFilter(f: MailSearchFilter): string {
+  return [f.keyword, f.subject, f.from, f.to].filter(hasText).map((v) => v!.trim()).join(' ');
+}
+
 /** Zimbra query literal: wrap in quotes, escape backslash then double-quote, so
  *  operator words inside a user value are inert. */
 export function quoteZimbra(v: string): string {

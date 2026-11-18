@@ -6,6 +6,7 @@ import { MemoryStore } from './memory/memory-store';
 import { MemoryMailProvider } from './memory/memory-mail.provider';
 import { ZimbraService } from '../zimbra/zimbra.service';
 import { EwsService } from '../ews/ews.service';
+import { ConnectorCacheRefresher } from './connector/connector.cache';
 import { ConnectorRegistry } from './connector/connector.registry';
 import { CONNECTOR_DEFINITIONS } from './connector/connector.types';
 import { ZimbraConnector } from './connector/definitions/zimbra.connector';
@@ -49,6 +50,7 @@ import { MemoryConnector } from './connector/definitions/memory.connector';
       inject: [ZimbraService, MemoryMailProvider, EwsService],
     },
     ConnectorRegistry,
+    ConnectorCacheRefresher,
     MailProviderResolver,
   ],
   exports: [MailProviderResolver, ConnectorRegistry],

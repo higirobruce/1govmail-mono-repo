@@ -3,13 +3,14 @@ import { deriveLabel, formatAttachments, isSpamFolderPath, mdToHtml, type Extrac
 import { PrismaService } from '../prisma/prisma.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
 import { MailSessionUser, buildMailSession } from '../provider/mail-session';
+import { assertCapability, capabilityEnabled } from '../provider/capability.guard';
 import { ProviderAttachmentMeta, ProviderFolderKind } from '../provider/provider-types';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TasksService } from '../tasks/tasks.service';
 import { matchSenderRule, type SenderRuleLike } from './sender-rule-matcher';
 import { PromoteCommitmentDto } from './dto/promote-commitment.dto';
 import { inlineSignatureImages } from '../common/signature-images';
-import { MailSearchFilter, isEmptyFilter } from '../provider/mail-search-filter';
+import { MailSearchFilter, isEmptyFilter, textQueryFromFilter } from '../provider/mail-search-filter';
 import { ProviderMessage, ProviderMessagePage } from '../provider/provider-types';
 import { InlineImageCacheService } from './inline-image-cache.service';
 
@@ -852,8 +853,22 @@ export class MailService {
       providerFilter = { ...filter, folderId: folder.zimbraId };
     }
 
+    const session = buildMailSession(user);
+    // Structured search switched off: a search box returning plainer results
+    // beats one returning an error, so degrade to the text search instead.
+    if (!capabilityEnabled(session, 'structuredSearch')) {
+      const text = textQueryFromFilter(providerFilter);
+      if (!text) {
+        throw new BadRequestException(
+          'Advanced search is not available for this mailbox. Enter a keyword, subject, sender or recipient.',
+        );
+      }
+      const fallback = await this.resolver.forUser(user).searchMessages(session, text, limit, offset);
+      return this.persistSearchResults(userId, fallback, limit, offset);
+    }
+
     const page = await this.resolver.forUser(user).searchStructured(
-      buildMailSession(user),
+      session,
       providerFilter,
       limit,
       offset,
@@ -1118,6 +1133,13 @@ export class MailService {
         }
       }
       this.logger.warn(`[sendMessage] Thread quote trimmed (backend fallback): body was ${cleanBody.length} chars after trim`);
+    }
+
+    // Uploads are refused up front when the institution switched them off, so
+    // nothing is half-sent: the inline-image loop below swallows per-image
+    // errors and would otherwise ship the message with broken images.
+    if (pendingImages.length > 0 || files.length > 0) {
+      assertCapability(session, 'attachmentUpload', 'attachment uploads');
     }
 
     // Step 3 — upload each collected image to Zimbra and get an attachment ID.

@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { AuditService } from '../common/audit/audit.service';
 import { SecretCrypto } from '../common/crypto/secret-crypto';
 import { PrismaService } from '../prisma/prisma.service';
+import { connectorCache } from '../provider/connector/connector.cache';
 import { ConnectorRegistry } from '../provider/connector/connector.registry';
 import {
   ConnectorDefinition, FieldError, HealthResult,
@@ -129,6 +130,7 @@ export class AdminInstitutionsService {
           updatedByAdminId: admin.id,
         },
       });
+      connectorCache.invalidate(dto.id);
       await this.record('INSTITUTION_CREATED', admin, dto.id, {
         provider: def.key,
         label: row.label,
@@ -195,6 +197,7 @@ export class AdminInstitutionsService {
     }
 
     const saved = await this.prisma.institution.update({ where: { id }, data });
+    connectorCache.invalidate(id);
     const changes = this.diff(before, this.snapshot(def, saved));
     await this.record('INSTITUTION_UPDATED', admin, id, { changes, secretsChanged });
     return this.toDetail(saved);
@@ -217,6 +220,7 @@ export class AdminInstitutionsService {
       ]);
       revokedSessions = revoked.count;
     }
+    connectorCache.invalidate(id);
     await this.record(enabled ? 'INSTITUTION_ENABLED' : 'INSTITUTION_DISABLED', admin, id,
       enabled ? undefined : { revokedSessions });
     return { enabled, revokedSessions };

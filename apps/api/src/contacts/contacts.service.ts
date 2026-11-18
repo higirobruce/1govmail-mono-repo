@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
 import { buildMailSession } from '../provider/mail-session';
+import { capabilityEnabled } from '../provider/capability.guard';
 import { ProviderContact } from '../provider/provider-types';
 
 export type AutocompleteSuggestion =
@@ -161,7 +162,11 @@ export class ContactsService {
     const session = buildMailSession(user);
     const [personal, gal, history] = await Promise.all([
       provider.autoCompleteContacts(session, q),
-      provider.searchGal(session, q),
+      // Directory search switched off for this institution: autocomplete still
+      // works from personal contacts and mail history, so skip rather than fail.
+      capabilityEnabled(session, 'galSearch')
+        ? provider.searchGal(session, q)
+        : Promise.resolve<Array<{ email: string; display: string }>>([]),
       this.autocompleteFromHistory(userId, q),
     ]);
 

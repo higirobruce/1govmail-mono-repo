@@ -503,7 +503,7 @@ export class DocsService {
       // row that omitted it.
       select: {
         email: true, displayName: true, zimbraHost: true,
-        authToken: true, csrfToken: true, provider: true,
+        authToken: true, csrfToken: true, provider: true, institutionId: true,
       },
     });
     if (!inviter) throw new NotFoundException('User not found');
@@ -954,6 +954,7 @@ export class DocsService {
     inviter: {
       displayName: string | null; email: string; zimbraHost: string;
       authToken: string | null; csrfToken: string | null; provider: string;
+      institutionId: string | null;
     },
     toEmail: string,
     docTitle: string,

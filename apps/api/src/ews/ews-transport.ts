@@ -56,6 +56,7 @@ export type NtlmPoster = (
 const httpntlm = require('httpntlm') as { post: NtlmPoster };
 
 const CONTENT_TYPE = 'text/xml; charset=utf-8';
+const DEFAULT_EWS_PATH = '/EWS/Exchange.asmx';
 
 /** Split a stored `DOMAIN\user` credential into the pieces httpntlm wants.
  *  No backslash → empty domain and the value passed through untouched. */
@@ -69,10 +70,13 @@ export function splitNtlmUsername(composite: string): { domain: string; username
  *  ZimbraService.buildClient's scheme handling: bare host → https://, an
  *  http(s):// prefix is honoured as-is. A URL that already ends in the asmx
  *  path is used verbatim; otherwise `/EWS/Exchange.asmx` is appended. */
-export function ewsEndpoint(host: string): string {
+export function ewsEndpoint(host: string, ewsPath?: unknown): string {
   const base = /^https?:\/\//i.test(host) ? host : `https://${host}`;
   if (/\/EWS\/Exchange\.asmx\/?$/i.test(base)) return base.replace(/\/$/, '');
-  return base.replace(/\/+$/, '') + '/EWS/Exchange.asmx';
+  // The institution's configured path (admin "EWS path" field); unset keeps the
+  // stock Exchange location, so current behaviour is unchanged.
+  const path = typeof ewsPath === 'string' && ewsPath.trim() ? ewsPath.trim() : DEFAULT_EWS_PATH;
+  return base.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`);
 }
 
 // ── Error inspection ────────────────────────────────────────────────────────
@@ -359,7 +363,7 @@ export class EwsTransport {
     if (!session.credentials) {
       throw new BadGatewayException('EWS transport: session is missing credentials.');
     }
-    const url = ewsEndpoint(session.host);
+    const url = ewsEndpoint(session.host, session.connector?.config.ewsPath);
     const { domain, username } = splitNtlmUsername(session.credentials.username);
     const password = session.credentials.password;
     const isolated = opts?.isolatedConnection === true;

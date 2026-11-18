@@ -98,6 +98,22 @@ describe('EwsTransport.call', () => {
     expect(calls[0].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
   });
 
+  it('uses the institution\'s configured ewsPath, and the stock path when none is set', async () => {
+    const { post, calls } = stubPoster({});
+    const t = new EwsTransport(post);
+    const connector = (config: Record<string, unknown>) => ({
+      key: 'ews', config,
+      policy: { timeoutMs: 30000, retries: 0, tlsRejectUnauthorized: true },
+      capabilities: {} as any,
+    });
+    await t.call(session({ connector: connector({ ewsPath: '/custom/ews.asmx' }) }), '<body/>');
+    await t.call(session({ connector: connector({}) }), '<body/>');
+    await t.call(session({ connector: connector({ ewsPath: '/EWS/Exchange.asmx' }) }), '<body/>');
+    expect(calls[0].url).toBe('https://mail.gov.rw/custom/ews.asmx');
+    expect(calls[1].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
+    expect(calls[2].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
+  });
+
   it('accepts a full https URL host', async () => {
     const { post, calls } = stubPoster({});
     const t = new EwsTransport(post);

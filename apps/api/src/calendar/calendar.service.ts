@@ -5,6 +5,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { buildMailSession } from '../provider/mail-session';
+import { assertCapability } from '../provider/capability.guard';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
 import { DocsService } from '../docs/docs.service';
 import { CreateMinutesDto } from './dto/create-minutes.dto';
@@ -288,7 +289,9 @@ export class CalendarService {
     // SendInviteReplyRequest requires the invite message ID (invId), not the
     // calendar item ID. Fall back to zimbraId for events created locally.
     const replyId = event.zimbraInviteId ?? event.zimbraId;
-    await this.resolver.forUser(user).sendInviteReply(buildMailSession(user), replyId, verb);
+    const session = buildMailSession(user);
+    assertCapability(session, 'inviteReply', 'invitation replies');
+    await this.resolver.forUser(user).sendInviteReply(session, replyId, verb);
     return { success: true };
   }
 
@@ -334,8 +337,10 @@ export class CalendarService {
     unavailable: Array<{ s: number; e: number }>;
   }> {
     const user = await this.getUser(userId);
+    const session = buildMailSession(user);
+    assertCapability(session, 'freeBusy', 'free/busy lookups');
     const data = await this.resolver.forUser(user).getFreeBusy(
-      buildMailSession(user),
+      session,
       email,
       start.getTime(),
       end.getTime(),
@@ -362,6 +367,7 @@ export class CalendarService {
     const user = await this.getUser(userId);
     const provider = this.resolver.forUser(user);
     const session = buildMailSession(user);
+    assertCapability(session, 'freeBusy', 'free/busy lookups');
     return Promise.all(
       emails.map((email) =>
         provider

@@ -7,6 +7,7 @@ import {
 import { PrismaService } from '../prisma/prisma.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
 import { buildMailSession } from '../provider/mail-session';
+import { assertCapability } from '../provider/capability.guard';
 import type { ProviderIdentity, ProviderSignature } from '../provider/provider-types';
 import { inlineSignatureImages } from '../common/signature-images';
 import { UpdateAiProfileDto } from './dto/ai-profile.dto';
@@ -37,7 +38,14 @@ export class SettingsService {
     const user = await this.getUser(userId);
     const provider = this.resolver.forUser(user);
     const session = buildMailSession(user);
-    const caps = provider.capabilities;
+    // Effective capabilities: what the provider can do AND what the
+    // institution's administrator has left switched on.
+    const caps = Object.fromEntries(
+      (Object.keys(provider.capabilities) as Array<keyof typeof provider.capabilities>).map((k) => [
+        k,
+        provider.capabilities[k] && session.connector?.capabilities[k] !== false,
+      ]),
+    ) as unknown as typeof provider.capabilities;
 
     // Capability-branch (spec §7): a provider that lacks serverPrefs/identities/
     // signatures (EWS: all false) throws CapabilityNotSupportedError from these
@@ -88,7 +96,7 @@ export class SettingsService {
        * true so a client that predates this field (or a mid-deploy mix) keeps
        * rendering everything exactly as before.
        */
-      capabilities: provider.capabilities,
+      capabilities: caps,
     };
   }
 
@@ -155,7 +163,9 @@ export class SettingsService {
 
   async updatePrefs(userId: string, prefs: Record<string, string>) {
     const user = await this.getUser(userId);
-    await this.resolver.forUser(user).modifyPrefs(buildMailSession(user), prefs);
+    const session = buildMailSession(user);
+    assertCapability(session, 'serverPrefs', 'server preferences');
+    await this.resolver.forUser(user).modifyPrefs(session, prefs);
     return { success: true };
   }
 
@@ -167,7 +177,9 @@ export class SettingsService {
     attrs: Record<string, string>,
   ) {
     const user = await this.getUser(userId);
-    await this.resolver.forUser(user).modifyIdentity(buildMailSession(user), identityId, attrs);
+    const session = buildMailSession(user);
+    assertCapability(session, 'identities', 'identities');
+    await this.resolver.forUser(user).modifyIdentity(session, identityId, attrs);
     // Keep the local DB display name in sync
     if (attrs.zimbraPrefFromDisplay) {
       await this.prisma.user.update({
@@ -185,8 +197,10 @@ export class SettingsService {
     // Strip base64 data URIs / restore original Zimbra paths before saving —
     // Zimbra rejects zimbraPrefMailSignature values larger than 10 240 bytes.
     const { html: zimbraHtml, imagesStripped } = this.restoreSignatureHtmlForZimbra(data.contentHtml);
+    const session = buildMailSession(user);
+    assertCapability(session, 'signatures', 'signatures');
     const id = await this.resolver.forUser(user).createSignature(
-      buildMailSession(user), data.name, zimbraHtml,
+      session, data.name, zimbraHtml,
     );
     // Return the original (base64-embedded) HTML so the frontend can display
     // images immediately without waiting for a fresh getSettings fetch.
@@ -196,15 +210,19 @@ export class SettingsService {
   async updateSignature(userId: string, signatureId: string, data: SignatureData) {
     const user = await this.getUser(userId);
     const { html: zimbraHtml, imagesStripped } = this.restoreSignatureHtmlForZimbra(data.contentHtml);
+    const session = buildMailSession(user);
+    assertCapability(session, 'signatures', 'signatures');
     await this.resolver.forUser(user).modifySignature(
-      buildMailSession(user), signatureId, data.name, zimbraHtml,
+      session, signatureId, data.name, zimbraHtml,
     );
     return { id: signatureId, name: data.name, contentHtml: data.contentHtml, contentText: '', imagesStripped };
   }
 
   async deleteSignature(userId: string, signatureId: string) {
     const user = await this.getUser(userId);
-    await this.resolver.forUser(user).deleteSignature(buildMailSession(user), signatureId);
+    const session = buildMailSession(user);
+    assertCapability(session, 'signatures', 'signatures');
+    await this.resolver.forUser(user).deleteSignature(session, signatureId);
     return { success: true };
   }
 
@@ -221,8 +239,10 @@ export class SettingsService {
       throw new BadRequestException('New password must be at least 6 characters');
 
     const user = await this.getUser(userId);
+    const session = buildMailSession(user);
+    assertCapability(session, 'changePassword', 'password changes');
     await this.resolver.forUser(user).changePassword(
-      buildMailSession(user), oldPassword, newPassword,
+      session, oldPassword, newPassword,
     );
     return { success: true };
   }

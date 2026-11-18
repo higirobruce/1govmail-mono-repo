@@ -209,7 +209,7 @@ describe('SettingsService AI profile', () => {
       });
       expect(zimbra.getIdentities).not.toHaveBeenCalled();
       expect(zimbra.galSelfLookup).toHaveBeenCalledWith(
-        { host: 'zimbra.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf' },
+        { host: 'zimbra.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf', connector: expect.any(Object) },
         'bruce@risa.gov.rw',
       );
     });
@@ -341,6 +341,7 @@ describe('SettingsService getSettings', () => {
       email: 'bruce@risa.gov.rw',
       authToken: 'tok',
       csrfToken: 'csrf',
+      connector: expect.any(Object),
     };
     expect(zimbra.getPrefs).toHaveBeenCalledWith(session);
     expect(zimbra.getIdentities).toHaveBeenCalledWith(session);

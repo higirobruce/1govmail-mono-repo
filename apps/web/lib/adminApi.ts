@@ -90,6 +90,13 @@ export interface HealthResult {
   message: string;
 }
 
+export interface HealthRecord extends HealthResult {
+  id: string;
+  institutionId: string;
+  checkedAt: string;
+  checkedByAdminId: string | null;
+}
+
 export interface Probe {
   email: string;
   password: string;
@@ -202,6 +209,9 @@ export const adminApi = {
       secrets?: Record<string, string>;
       probe: Probe;
     }) => request<HealthResult>('/admin/institutions/test', { method: 'POST', body: JSON.stringify(body) }),
+    /** Past recorded checks, newest first (the last 20). */
+    healthHistory: (id: string) =>
+      request<HealthRecord[]>(`/admin/institutions/${encodeURIComponent(id)}/health`),
     /** Re-tests the SAVED institution and records the outcome. */
     checkHealth: (id: string, probe: Probe) =>
       request<HealthResult>(`/admin/institutions/${encodeURIComponent(id)}/health`, {

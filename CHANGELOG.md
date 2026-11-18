@@ -2,6 +2,12 @@
 
 All notable changes to 1Gov Mail are documented here.
 
+## Unreleased
+
+### Features
+
+* **admin:** connector admin screen at `/admin` for onboarding ministry mail servers (Zimbra and Exchange): per-institution connection settings, connection test, enable/disable, audit log, and a dated check history. Health is recorded only when an administrator runs a test; nothing polls in the background. Deploy steps: `docs/deploy/2026-11-18-connector-admin.md` (requires `MAIL_CRED_KEY` for Exchange).
+
 ## [1.5.0](https://github.com/1govmail/email-client/compare/v1.4.0...v1.5.0) (2026-03-02)
 
 ### Features

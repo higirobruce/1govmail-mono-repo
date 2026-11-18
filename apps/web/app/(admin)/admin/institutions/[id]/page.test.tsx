@@ -18,7 +18,7 @@ vi.mock('@/lib/adminApi', async (orig) => ({
   adminApi: {
     auth: { login: vi.fn(), logout: vi.fn(), me: vi.fn() },
     connectors: { list: vi.fn() },
-    institutions: { get: vi.fn(), update: vi.fn(), setEnabled: vi.fn(), test: vi.fn(), checkHealth: vi.fn() },
+    institutions: { get: vi.fn(), update: vi.fn(), setEnabled: vi.fn(), test: vi.fn(), checkHealth: vi.fn(), healthHistory: vi.fn() },
   },
 }));
 
@@ -35,6 +35,19 @@ describe('InstitutionDetailPage', () => {
     useAdminAuth.setState({ token: 't', admin: { id: 'a1', email: 'it@risa.gov.rw', displayName: 'IT' } });
     api.connectors.list.mockResolvedValue([zimbraConnector, exchangeConnector]);
     api.institutions.get.mockResolvedValue({ ...minaffetDetail });
+    api.institutions.healthHistory.mockResolvedValue([]);
+  });
+
+  it('shows the recorded check history, or says there is none', async () => {
+    api.institutions.healthHistory.mockResolvedValueOnce([
+      { id: 'h1', institutionId: 'minaffet', ok: false, latencyMs: 2300, message: 'Login refused',
+        checkedAt: '2026-11-18T08:00:00.000Z', checkedByAdminId: null },
+    ]);
+    const { unmount } = renderPage();
+    expect(await screen.findByText('Login refused')).toBeInTheDocument();
+    unmount();
+    renderPage();
+    expect(await screen.findByText(/no checks recorded yet/i)).toBeInTheDocument();
   });
 
   it('shows the id as plain text and the connector as a fixed label', async () => {

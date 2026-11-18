@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { adminApi, type ConnectorInfo, type InstitutionDetail } from '@/lib/adminApi';
+import { adminApi, type ConnectorInfo, type HealthRecord, type InstitutionDetail } from '@/lib/adminApi';
 import { useConfirmStore } from '@/stores/confirm.store';
 import { AdminShell } from '@/components/admin/AdminShell';
 import { InstitutionEditor } from '@/components/admin/InstitutionEditor';
 import { HealthBadge } from '@/components/admin/HealthBadge';
+import { HealthHistory } from '@/components/admin/HealthHistory';
 import { useAdminGuard } from '@/components/admin/useAdminGuard';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -17,6 +18,7 @@ export default function InstitutionDetailPage() {
   const confirm = useConfirmStore((s) => s.confirm);
   const [institution, setInstitution] = useState<InstitutionDetail | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
+  const [history, setHistory] = useState<HealthRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Bumped on save so the editor remounts with the freshly saved values.
@@ -27,6 +29,8 @@ export default function InstitutionDetailPage() {
       const [inst, conns] = await Promise.all([adminApi.institutions.get(id), adminApi.connectors.list()]);
       setInstitution(inst);
       setConnectors(conns);
+      // History is secondary: if it fails, the page still works.
+      setHistory(await adminApi.institutions.healthHistory(id).catch(() => []));
       setError(null);
     } catch (e: any) {
       setError(e.message ?? 'Could not load this institution');
@@ -101,6 +105,7 @@ export default function InstitutionDetailPage() {
           setNotice('Saved.');
         }}
       />
+      <HealthHistory rows={history} />
     </AdminShell>
   );
 }

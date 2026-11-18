@@ -21,6 +21,7 @@ import { parseMailDragPayload, dropPrefillFromPayload } from '@/lib/calendar/dro
 import { PHONE_MEDIA_QUERY, defaultCalView, type CalView as CalViewType } from '@/lib/calendar/defaultView';
 import { AIWorkingIndicator } from '@/components/ai/AIWorkingIndicator';
 import { api } from '@/lib/api';
+import { useCapabilities } from '@/lib/useCapabilities';
 import Sidebar from '@/components/layout/Sidebar';
 import { MobileSidebarSheet } from '@/components/layout/MobileSidebarSheet';
 import { Button } from '@/components/ui/button';
@@ -437,6 +438,7 @@ export function CreateEventModal({
   }, [prefillData?.aiFillMessageId, aiEnabled]); // eslint-disable-line
 
   // ── Find-a-time (scheduling assistant inline in the event modal) ────────
+  const caps = useCapabilities();
   const [showFindTime, setShowFindTime] = useState(false);
   const [fbLoading, setFbLoading]       = useState(false);
   const [fbResults, setFbResults]       = useState<FreeBusyData[]>([]);
@@ -586,7 +588,7 @@ export function CreateEventModal({
                 />
               </div>
             </div>
-            {!allDay && (
+            {!allDay && caps.freeBusy && (
               <div className="flex items-center gap-2">
                 <Button
                   type="button"
@@ -612,7 +614,7 @@ export function CreateEventModal({
                 )}
               </div>
             )}
-            {showFindTime && !allDay && (
+            {showFindTime && !allDay && caps.freeBusy && (
               <div className="rounded-md border border-border/40 bg-muted/20 px-3 py-2 space-y-1.5">
                 <p className="text-[0.625rem] font-semibold text-muted-foreground/60 uppercase tracking-wider">
                   Suggested slots ({Math.round(durationMs / 60_000)} min, weekdays 9–5)
@@ -1646,7 +1648,8 @@ function EventDetailPanel({
   const isAttendee = event.attendees.some(
     (a) => a.email.toLowerCase() === currentUserEmail?.toLowerCase(),
   );
-  const showRsvp = !isOrganizer && (isAttendee || event.attendees.length === 0);
+  const { inviteReply } = useCapabilities();
+  const showRsvp = inviteReply && !isOrganizer && (isAttendee || event.attendees.length === 0);
   // A local const so the narrowing survives into the click handler's closure.
   const minutesId: string | null = event.minutesDocumentId ?? null;
   const aiEnabled = useAIStore((s) => s.enabled);
@@ -2009,6 +2012,7 @@ export default function CalendarPage() {
 
   // Availability
   const [showAvailability, setShowAvailability] = useState(false);
+  const caps = useCapabilities();
   const [freeBusyList, setFreeBusyList] = useState<FreeBusyData[]>([]);
   const [loadingFB, setLoadingFB]       = useState(false);
   const [suggestSlot, setSuggestSlot]   = useState<{ start: Date; end: Date; attendees: string[] } | null>(null);
@@ -2334,12 +2338,14 @@ export default function CalendarPage() {
 
             {/* Actions */}
             <div className="flex items-center gap-2 shrink-0">
+              {caps.freeBusy && (
               <Button variant="ghost" size="sm"
                 onClick={() => setShowAvailability((v) => !v)}
                 className={cn('h-8 px-3 text-xs gap-1.5', showAvailability ? 'text-primary bg-primary/10' : 'text-muted-foreground/60 hover:text-foreground')}>
                 <Users className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Availability</span>
               </Button>
+              )}
               <Button size="sm"
                 onClick={() => { quickAddOriginRef.current = false; setCreateForDay(undefined); setShowCreate(true); }}
                 className="hidden lg:flex bg-primary hover:bg-primary/90 text-primary-foreground h-8 px-4 gap-1.5">
@@ -2448,7 +2454,7 @@ export default function CalendarPage() {
           )}
 
           {/* Availability panel */}
-          {showAvailability && !selectedEvent && (
+          {showAvailability && caps.freeBusy && !selectedEvent && (
             <AvailabilityPanel
               viewStart={rangeStart}
               viewEnd={rangeEnd}

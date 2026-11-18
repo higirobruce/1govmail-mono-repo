@@ -1189,6 +1189,16 @@ export interface SettingsCapabilities {
   changePassword: boolean;
   /** The backend can run a two-factor challenge. Consumed at login, not in settings. */
   twoFactor: boolean;
+  /** Structured (field-by-field) mail search. Off degrades to a text search. */
+  structuredSearch: boolean;
+  /** Directory (GAL) lookups in contact autocomplete. */
+  galSearch: boolean;
+  /** Free/busy lookups: the Availability panel and Find-a-time. */
+  freeBusy: boolean;
+  /** Attaching files to outgoing mail. Off, the server refuses the send. */
+  attachmentUpload: boolean;
+  /** Accepting/declining/tentatively answering meeting invitations. */
+  inviteReply: boolean;
 }
 
 export interface SettingsResponse {

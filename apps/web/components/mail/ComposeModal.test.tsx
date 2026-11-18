@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 vi.mock('@tiptap/react', () => ({
@@ -25,6 +25,7 @@ vi.mock('@/stores/auth.store', () => {
 
 import ComposeModal from './ComposeModal';
 import { useAIStore } from '@/stores/ai.store';
+import { api } from '@/lib/api';
 
 function renderCompose() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -85,5 +86,20 @@ describe('ComposeModal on phone widths', () => {
     const minimise = screen.getByTitle('Minimise');
     expect(minimise.className).toContain('hidden');
     expect(minimise.className).toContain('sm:inline-flex');
+  });
+});
+
+describe('ComposeModal attachment capability', () => {
+  it('offers both attach controls by default (absent flag means supported)', async () => {
+    renderCompose();
+    expect(screen.getByTitle('Attach file')).toBeTruthy();
+    expect(screen.getByTitle('Attach document')).toBeTruthy();
+  });
+
+  it('removes both attach controls once the server says attachmentUpload is off', async () => {
+    (api.settings.get as any).mockResolvedValueOnce({ capabilities: { attachmentUpload: false } });
+    renderCompose();
+    await waitFor(() => expect(screen.queryByTitle('Attach file')).toBeNull());
+    expect(screen.queryByTitle('Attach document')).toBeNull();
   });
 });

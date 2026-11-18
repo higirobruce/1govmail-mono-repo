@@ -28,6 +28,7 @@ import { sanitizeEmailHtml } from '@/lib/sanitize';
 import { generateDocPdfBlob } from '@/lib/docExport';
 import { textToHtml } from '@/lib/ai/textToHtml';
 import { EmailChipInput } from './EmailChipInput';
+import { useCapabilities } from '@/lib/useCapabilities';
 import { DocPickerDialog, type DocAttachMode } from './DocPickerDialog';
 import { useAuthStore } from '@/stores/auth.store';
 import { useAIStore } from '@/stores/ai.store';
@@ -245,6 +246,10 @@ export default function ComposeModal({
   inline = false,
 }: ComposeModalProps) {
   const user = useAuthStore((s) => s.user);
+
+  // Attachment controls disappear when the institution switched uploads off:
+  // the server refuses the send, so offering the button is a dead end.
+  const { attachmentUpload } = useCapabilities();
 
   // ── Fetch settings (for default signature) ─────────────────────────────────
   // No `enabled` guard — component is always mounted, so we pre-fetch and cache
@@ -1242,6 +1247,7 @@ export default function ComposeModal({
                 <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
 
                 {/* File attach */}
+                {attachmentUpload && (<>
                 <ToolbarBtn title="Attach file" onClick={() => fileInputRef.current?.click()}>
                   <Paperclip className="w-3.5 h-3.5" />
                 </ToolbarBtn>
@@ -1261,6 +1267,7 @@ export default function ComposeModal({
                 <ToolbarBtn title="Attach document" onClick={() => setShowDocPicker(true)}>
                   <Files className="w-3.5 h-3.5" />
                 </ToolbarBtn>
+                </>)}
 
                 {/* Templates */}
                 {(templates as any[]).length > 0 && (

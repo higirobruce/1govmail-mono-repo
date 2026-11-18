@@ -81,6 +81,10 @@ function makePrisma() {
       }),
     },
     session: {
+      count: jest.fn(async ({ where }: any) => {
+        const ids = new Set(users.filter((u) => u.institutionId === where.user.institutionId).map((u) => u.id));
+        return sessions.filter((x) => ids.has(x.userId) && x.expiresAt > where.expiresAt.gt).length;
+      }),
       deleteMany: jest.fn(async ({ where }: any) => {
         const ids = new Set(users.filter((u) => u.institutionId === where.user.institutionId).map((u) => u.id));
         const keep = sessions.filter((s) => !ids.has(s.userId));
@@ -89,6 +93,15 @@ function makePrisma() {
         return { count };
       }),
     },
+    $queryRaw: jest.fn(async () => {
+      const byInst = new Map<string, number>();
+      for (const sess of sessions) {
+        if (!(sess.expiresAt > new Date())) continue;
+        const inst = users.find((u) => u.id === sess.userId)?.institutionId;
+        if (inst) byInst.set(inst, (byInst.get(inst) ?? 0) + 1);
+      }
+      return [...byInst].map(([institutionId, n]) => ({ institutionId, n }));
+    }),
     connectorHealth: {
       create: jest.fn(async ({ data }: any) => { const r = { id: `h${health.length}`, checkedAt: new Date(), ...data }; health.push(r); return r; }),
       findMany: jest.fn(async ({ where }: any) => health.filter((h) => !where || h.institutionId === where.institutionId).reverse()),
@@ -361,6 +374,83 @@ describe('setEnabled', () => {
   it('404s for an unknown institution', async () => {
     const { service } = make();
     await expect(service.setEnabled(admin, 'nope', false)).rejects.toBeInstanceOf(NotFoundException);
+  });
+});
+
+describe('activeSessions on the read paths', () => {
+  const future = new Date(Date.now() + 3600_000);
+  const past = new Date(Date.now() - 3600_000);
+
+  async function seeded() {
+    const m = make();
+    await m.service.create(admin, m.risa);
+    await m.service.create(admin, m.gmailish);
+    await m.service.create(admin, { ...m.gmailish, id: 'idle', emailDomain: 'idle.example.com' });
+    await m.service.create(admin, { ...m.gmailish, id: 'stale', emailDomain: 'stale.example.com' });
+    m.prisma.users.push(
+      { id: 'u1', institutionId: 'risa' }, { id: 'u2', institutionId: 'risa' },
+      { id: 'u3', institutionId: 'gmailish' }, { id: 'u4', institutionId: 'stale' },
+    );
+    m.prisma.sessions.push(
+      { id: 's1', userId: 'u1', expiresAt: future }, { id: 's2', userId: 'u2', expiresAt: future },
+      { id: 's3', userId: 'u2', expiresAt: past },
+      { id: 's4', userId: 'u3', expiresAt: future },
+      { id: 's5', userId: 'u4', expiresAt: past },
+    );
+    return m;
+  }
+
+  it('the list carries a live count per institution from ONE grouped query', async () => {
+    const { service, prisma } = await seeded();
+    prisma.$queryRaw.mockClear();
+    prisma.session.count.mockClear();
+    const list = await service.list();
+    const n = (id: string) => list.find((r: any) => r.id === id)!.activeSessions;
+    expect(n('risa')).toBe(2);
+    expect(n('gmailish')).toBe(1);
+    expect(n('idle')).toBe(0); // no sessions at all
+    expect(n('stale')).toBe(0); // expired sessions only
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.session.count).not.toHaveBeenCalled();
+  });
+
+  it('the detail carries the same count, excluding expired sessions', async () => {
+    const { service } = await seeded();
+    expect((await service.findOne('risa')).activeSessions).toBe(2);
+    expect((await service.findOne('idle')).activeSessions).toBe(0);
+    expect((await service.findOne('stale')).activeSessions).toBe(0);
+  });
+
+  it('create and update responses carry it too, and disabling still reports revokedSessions', async () => {
+    const { service } = await seeded();
+    expect((await service.update(admin, 'risa', { label: 'RISA HQ' })).activeSessions).toBe(2);
+    // Disabling deletes every session row, including the already-expired one, so it reports 3 where the live count was 2.
+    expect(await service.setEnabled(admin, 'risa', false)).toEqual({ enabled: false, revokedSessions: 3 });
+    expect((await service.findOne('risa')).activeSessions).toBe(0);
+  });
+});
+
+describe('update edge cases', () => {
+  it('a rename that echoes the full config is not refused when the connector is unavailable', async () => {
+    const { service, prisma, risa } = make();
+    await service.create(admin, risa);
+    // Same stored institution, but its connector is now unavailable.
+    prisma.institutions.set('down1', { ...prisma.institutions.get('risa'), id: 'down1', provider: 'down', emailDomain: null });
+    const out = await service.update(admin, 'down1', { label: 'Renamed', config: { host: 'mail.risa.gov.rw' } });
+    expect(out.label).toBe('Renamed');
+    // A real connection change still needs the connector.
+    await expect(service.update(admin, 'down1', { config: { host: 'other.host' }, saveWithoutTesting: true }))
+      .rejects.toThrow(/MAIL_CRED_KEY/);
+  });
+
+  it('maps a concurrent emailDomain P2002 on update to a 409, not a 500', async () => {
+    const { service, prisma, risa } = make();
+    await service.create(admin, risa);
+    const { Prisma } = jest.requireActual('@prisma/client');
+    prisma.institution.update.mockRejectedValueOnce(
+      new Prisma.PrismaClientKnownRequestError('dup', { code: 'P2002', clientVersion: 'x' }),
+    );
+    await expect(service.update(admin, 'risa', { label: 'x' })).rejects.toBeInstanceOf(ConflictException);
   });
 });
 

@@ -71,11 +71,29 @@ export class AdminInstitutionsService {
 
   async list() {
     const rows = await this.prisma.institution.findMany({ orderBy: [{ position: 'asc' }, { label: 'asc' }] });
-    return rows.map((r) => this.toSummary(r));
+    // One grouped query for every institution's live sessions: no N+1.
+    const counts = await this.prisma.$queryRaw<Array<{ institutionId: string; n: number }>>(Prisma.sql`
+      SELECT u."institutionId" AS "institutionId", COUNT(*)::int AS n
+      FROM sessions s JOIN users u ON u.id = s."userId"
+      WHERE s."expiresAt" > NOW() AND u."institutionId" IS NOT NULL
+      GROUP BY u."institutionId"`);
+    const byId = new Map(counts.map((c) => [c.institutionId, Number(c.n)]));
+    return rows.map((r) => this.toSummary(r, byId.get(r.id) ?? 0));
   }
 
   async findOne(id: string) {
-    return this.toDetail(await this.load(id));
+    return this.detail(await this.load(id));
+  }
+
+  /** Current (unexpired) sessions of one institution's users: what disabling would revoke. */
+  private activeSessions(id: string): Promise<number> {
+    return this.prisma.session.count({
+      where: { expiresAt: { gt: new Date() }, user: { institutionId: id } },
+    });
+  }
+
+  private async detail(row: any) {
+    return this.toDetail(row, await this.activeSessions(row.id));
   }
 
   async healthHistory(id: string) {
@@ -138,7 +156,7 @@ export class AdminInstitutionsService {
         config: this.publicConfig(def, config),
         secretsChanged: Object.keys(secretValues).length > 0,
       });
-      return this.toDetail(row);
+      return await this.detail(row);
     } catch (err) {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
         throw new ConflictException('An institution with that id or email domain already exists.');
@@ -171,9 +189,11 @@ export class AdminInstitutionsService {
     }
 
     if (dto.config !== undefined) {
-      this.registry.require(def.key);
       const merged = this.prepareConfig(def, { ...((row.config as Record<string, unknown>) ?? {}), ...dto.config });
       if (stable(merged) !== stable(row.config ?? {})) {
+        // Only a real connection change needs a connector that is available now;
+        // echoing the stored config alongside a rename must not be refused.
+        this.registry.require(def.key);
         configChanged = true;
         data.config = merged as Prisma.InputJsonValue;
         Object.assign(data, this.legacyColumns(def, merged));
@@ -196,11 +216,19 @@ export class AdminInstitutionsService {
       throw new BadRequestException(TEST_FIRST);
     }
 
-    const saved = await this.prisma.institution.update({ where: { id }, data });
+    let saved;
+    try {
+      saved = await this.prisma.institution.update({ where: { id }, data });
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+        throw new ConflictException('That email domain is already used by another institution.');
+      }
+      throw err;
+    }
     connectorCache.invalidate(id);
     const changes = this.diff(before, this.snapshot(def, saved));
     await this.record('INSTITUTION_UPDATED', admin, id, { changes, secretsChanged });
-    return this.toDetail(saved);
+    return this.detail(saved);
   }
 
   /**
@@ -467,7 +495,7 @@ export class AdminInstitutionsService {
     }
   }
 
-  private toSummary(r: any) {
+  private toSummary(r: any, activeSessions: number) {
     return {
       id: r.id,
       label: r.label,
@@ -477,14 +505,15 @@ export class AdminInstitutionsService {
       position: r.position,
       lastHealthOk: r.lastHealthOk ?? null,
       lastHealthAt: r.lastHealthAt ?? null,
+      activeSessions,
     };
   }
 
-  private toDetail(r: any) {
+  private toDetail(r: any, activeSessions: number) {
     const def = this.registry.get(r.provider);
     const config = (r.config as Record<string, unknown>) ?? {};
     return {
-      ...this.toSummary(r),
+      ...this.toSummary(r, activeSessions),
       config: def ? this.publicConfig(def, config) : config,
       capabilityOverrides: r.capabilityOverrides ?? {},
       policy: r.policy ?? {},

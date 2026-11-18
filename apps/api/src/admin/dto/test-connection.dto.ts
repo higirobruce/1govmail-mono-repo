@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsEmail, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator';
+import { IsDefined, IsEmail, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator';
 
 /** A mailbox credential used for ONE authenticate call and then discarded. */
 export class ProbeDto {
@@ -23,6 +23,8 @@ export class TestConnectionDto {
   @IsObject()
   secrets?: Record<string, string>;
 
+  @IsDefined()
+  @IsObject()
   @ValidateNested()
   @Type(() => ProbeDto)
   probe: ProbeDto;

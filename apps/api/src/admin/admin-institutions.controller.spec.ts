@@ -108,6 +108,16 @@ describe('AdminInstitutionsController (HTTP, real AdminGuard + strategy)', () =>
     expect((service.create.mock.calls[0] as any[])[1].emailDomain).toBe('risa.gov.rw');
   });
 
+  it('rejects a test request with a missing or malformed probe as a 400', async () => {
+    const auth = { Authorization: `Bearer ${token()}` };
+    const base = { provider: 'zimbra', config: { host: 'h' } };
+    await request(app.getHttpServer()).post('/admin/institutions/test').set(auth).send(base).expect(400);
+    await request(app.getHttpServer()).post('/admin/institutions/test').set(auth).send({ ...base, probe: 'x' }).expect(400);
+    await request(app.getHttpServer()).post('/admin/institutions/test').set(auth)
+      .send({ ...base, probe: { email: 'nope', password: '' } }).expect(400);
+    expect(service.test).not.toHaveBeenCalled();
+  });
+
   it('routes POST /institutions/test to the probe, not to an :id route', async () => {
     await request(app.getHttpServer()).post('/admin/institutions/test').set('Authorization', `Bearer ${token()}`)
       .send({ provider: 'zimbra', config: { host: 'h' }, probe: { email: 'a@risa.gov.rw', password: 'pw' } })

@@ -83,6 +83,8 @@ export class AuthService {
     const zimbraHost = inst.host;
     const resolvedInstitution: ResolvedInstitution = { provider: inst.provider, institutionId: inst.id };
 
+    // Resolved once so the first leg and any 2FA challenge see the same policy.
+    const connector = connectorCache.get(inst.id);
     let zimbraResult: ProviderAuthResult;
     try {
       // EWS needs the institution's NTLM domain (Institution.ewsDomain →
@@ -94,7 +96,7 @@ export class AuthService {
         ntlmDomain: inst.ewsDomain ?? undefined,
         // Same timeout/TLS the connection test used. Absent until the cache
         // has the institution; the transport then keeps its own defaults.
-        connector: connectorCache.get(inst.id),
+        connector,
       });
     } catch (err) {
       await this.audit.record('LOGIN_FAILURE', {
@@ -121,6 +123,10 @@ export class AuthService {
           preAuthToken: zimbraResult.authToken,
           provider: resolvedInstitution.provider,
           institutionId: resolvedInstitution.institutionId,
+          // The connection policy the first leg used (timeout / TLS only, no
+          // secrets), so the second leg has no session to resolve it from yet
+          // must still talk to the server the same way.
+          connectorPolicy: connector?.explicit,
         },
         { expiresIn: '5m' },
       );
@@ -144,6 +150,7 @@ export class AuthService {
       preAuthToken: string;
       provider?: string;
       institutionId?: string;
+      connectorPolicy?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean };
     };
     try {
       payload = this.jwt.verify(twoFactorToken) as typeof payload;
@@ -168,6 +175,7 @@ export class AuthService {
         email,
         preAuthToken,
         code,
+        { explicit: payload.connectorPolicy },
       );
     } catch (err) {
       await this.audit.record('LOGIN_2FA_FAILURE', {

@@ -53,6 +53,7 @@ export interface MailProvider {
    */
   verifyTwoFactor(
     host: string, email: string, preAuthToken: string, twoFactorCode: string,
+    opts?: { explicit?: ResolvedConnector['explicit'] },
   ): Promise<ProviderAuthResult>;
 
   // folders

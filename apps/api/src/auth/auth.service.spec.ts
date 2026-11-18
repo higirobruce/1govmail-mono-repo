@@ -9,6 +9,7 @@ import { testResolver } from '../provider/connector/testing';
 import { EwsService } from '../ews/ews.service';
 import { AuditService } from '../common/audit/audit.service';
 import { InstitutionRegistry } from './institution.registry';
+import { connectorCache } from '../provider/connector/connector.cache';
 
 // Rows shaped like Task 1's seed (see institution.registry.spec.ts), plus a
 // 'legacy' row whose host matches what the pre-existing tests below already
@@ -470,6 +471,7 @@ describe('AuthService.loginTwoFactor', () => {
 
     expect(zimbra.verifyTwoFactor).toHaveBeenCalledWith(
       'mail.risa.gov.rw:8443', 'u@risa.gov.rw', 'pre-auth-tok', '123456',
+      { explicit: undefined },
     );
     expect(prisma.user.upsert).toHaveBeenCalledWith(expect.objectContaining({
       create: expect.objectContaining({ provider: 'zimbra', institutionId: 'risa' }),
@@ -567,5 +569,44 @@ describe('AuthService sessions', () => {
 
     expect(prisma.session.deleteMany).toHaveBeenCalledWith({ where: { userId: 'u1', id: { not: 's-current' } } });
     expect(result).toEqual({ success: true, revoked: 2 });
+  });
+});
+
+describe('AuthService two-factor carries the connection policy', () => {
+  afterEach(() => connectorCache.clear());
+
+  const preAuth = { twoFactorRequired: true, authToken: 'pre', lifetime: 0 };
+
+  it('puts the first leg\'s explicit policy (and nothing else) in the challenge token', async () => {
+    const { service, zimbra, jwt } = makeService();
+    connectorCache.set('risa', {
+      key: 'zimbra', config: { password: 'secret' }, capabilities: {} as any,
+      explicit: { timeoutMs: 9000, tlsRejectUnauthorized: false },
+    });
+    zimbra.authenticate.mockResolvedValue(preAuth);
+
+    await service.login({ email: 'u@risa.gov.rw', password: 'pw', institution: 'risa' } as any, {});
+
+    const claims = jwt.sign.mock.calls[0][0];
+    expect(claims.connectorPolicy).toEqual({ timeoutMs: 9000, tlsRejectUnauthorized: false });
+    expect(JSON.stringify(claims)).not.toContain('secret');
+  });
+
+  it('hands that policy to the second leg, so a TLS-off institution completes 2FA', async () => {
+    const { service, prisma, zimbra, jwt } = makeService();
+    jwt.verify.mockReturnValue({
+      sub: 'zimbra:two-factor', email: 'u@risa.gov.rw', zimbraHost: 'mail.risa.gov.rw:8443',
+      preAuthToken: 'pre', provider: 'zimbra', institutionId: 'risa',
+      connectorPolicy: { tlsRejectUnauthorized: false },
+    });
+    zimbra.verifyTwoFactor.mockResolvedValue({ twoFactorRequired: false, authToken: 't', lifetime: 1 });
+    prisma.user.upsert.mockResolvedValue({ id: 'u1', email: 'u@risa.gov.rw', displayName: 'U', zimbraHost: 'h' });
+
+    await service.loginTwoFactor('tok', '123456', {});
+
+    expect(zimbra.verifyTwoFactor).toHaveBeenCalledWith(
+      'mail.risa.gov.rw:8443', 'u@risa.gov.rw', 'pre', '123456',
+      { explicit: { tlsRejectUnauthorized: false } },
+    );
   });
 });

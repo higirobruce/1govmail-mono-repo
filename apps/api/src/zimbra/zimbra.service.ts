@@ -123,7 +123,7 @@ export class ZimbraService implements MailProvider {
     host: string,
     authToken?: string,
     csrfToken?: string,
-    connector?: ResolvedConnector,
+    connector?: Pick<ResolvedConnector, 'explicit'>,
   ): AxiosInstance {
     const baseURL = host.startsWith('http://') || host.startsWith('https://')
       ? host
@@ -318,8 +318,11 @@ export class ZimbraService implements MailProvider {
     email: string,
     preAuthToken: string,
     twoFactorCode: string,
+    opts?: { explicit?: ResolvedConnector['explicit'] },
   ): Promise<ProviderAuthResult> {
-    const client = this.buildClient(host);
+    // Same timeout/TLS as the first leg: an institution onboarded with TLS
+    // verification off must not pass leg one and then fail every 2FA user.
+    const client = this.buildClient(host, undefined, undefined, { explicit: opts?.explicit });
     try {
       const response = await client.post('/service/soap', {
         Body: {

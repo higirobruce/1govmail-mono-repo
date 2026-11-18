@@ -60,4 +60,24 @@ describe('Zimbra client honours the institution policy', () => {
       .catch(() => undefined);
     expect(create.mock.calls[0][0].timeout).toBe(7000);
   });
+
+  it('applies the policy to the two-factor leg too (TLS off and timeout)', async () => {
+    await new ZimbraService()
+      .verifyTwoFactor('mail.risa.gov.rw', 'a@risa.gov.rw', 'pre', '123456', {
+        explicit: { tlsRejectUnauthorized: false, timeoutMs: 6000 },
+      })
+      .catch(() => undefined);
+    const cfg = create.mock.calls[0][0];
+    expect(cfg.httpsAgent.options.rejectUnauthorized).toBe(false);
+    expect(cfg.timeout).toBe(6000);
+  });
+
+  it('leaves the two-factor leg on today\'s defaults when no policy was carried', async () => {
+    await new ZimbraService()
+      .verifyTwoFactor('mail.risa.gov.rw', 'a@risa.gov.rw', 'pre', '123456')
+      .catch(() => undefined);
+    const cfg = create.mock.calls[0][0];
+    expect(cfg.timeout).toBe(15000);
+    expect(cfg.httpsAgent).toBeUndefined();
+  });
 });

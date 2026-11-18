@@ -5,6 +5,7 @@ import { AuthService } from './auth.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZimbraService } from '../zimbra/zimbra.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
+import { testResolver } from '../provider/connector/testing';
 import { EwsService } from '../ews/ews.service';
 import { AuditService } from '../common/audit/audit.service';
 import { InstitutionRegistry } from './institution.registry';
@@ -51,7 +52,7 @@ function makeService() {
   // The REAL resolver over the zimbra + ews mocks: login/2FA/logout resolve
   // their provider through it, so the ews-login and eviction tests below
   // exercise the actual seam rather than a stub.
-  const resolver = new MailProviderResolver(zimbra, undefined, ews);
+  const resolver = testResolver(zimbra, undefined, ews);
   const service = new AuthService(prisma, resolver, jwt, audit, institutionRegistry);
   return {
     service,
@@ -63,6 +64,14 @@ function makeService() {
     institutionRegistry: institutionRegistry as any,
   };
 }
+
+// The EWS connector is available only with MAIL_CRED_KEY set.
+const savedCredKey = process.env.MAIL_CRED_KEY;
+beforeAll(() => { process.env.MAIL_CRED_KEY = 'test-key-auth-spec'; });
+afterAll(() => {
+  if (savedCredKey === undefined) delete process.env.MAIL_CRED_KEY;
+  else process.env.MAIL_CRED_KEY = savedCredKey;
+});
 
 describe('AuthService.login', () => {
   it('persists a Session row tied to the issued token', async () => {

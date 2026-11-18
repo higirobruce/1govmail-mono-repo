@@ -11,12 +11,13 @@ import { TasksService } from '../tasks/tasks.service';
 import { mapZimbraMessage } from '../zimbra/zimbra.mappers';
 import { buildMailSession } from '../provider/mail-session';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
+import { testResolver } from '../provider/connector/testing';
 
 // MailService injects the resolver now. Wrapping each existing zimbra mock in
 // the REAL resolver keeps every assertion below pointed at the same mock while
 // still exercising the provider lookup (which needs a provider-bearing user
 // row, exactly as the DB returns).
-const makeResolver = (zimbra: any) => new MailProviderResolver(zimbra as ZimbraService);
+const makeResolver = (zimbra: any) => testResolver(zimbra as ZimbraService);
 
 function makeService() {
   const prisma = {

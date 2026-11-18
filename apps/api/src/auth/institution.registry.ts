@@ -6,6 +6,8 @@ const MEMORY_ROW: Institution = {
   id: 'memory', label: 'Demo (local)', provider: 'memory',
   host: 'memory.local', ewsDomain: null, emailDomain: 'memory.local',
   enabled: true, position: 9999,
+  config: { host: 'memory.local' }, secrets: null, capabilityOverrides: {}, policy: {},
+  lastHealthOk: null, lastHealthAt: null, createdByAdminId: null, updatedByAdminId: null,
 };
 
 /**

@@ -5,8 +5,9 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { TasksService } from '../tasks/tasks.service';
 import { mapZimbraMessage } from '../zimbra/zimbra.mappers';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
+import { testResolver } from '../provider/connector/testing';
 
-const makeResolver = (zimbra: any) => new MailProviderResolver(zimbra as ZimbraService);
+const makeResolver = (zimbra: any) => testResolver(zimbra as ZimbraService);
 
 // The list sync used to persist `toRecipients` only — cc/bcc were dropped on
 // insert and NO recipient field was refreshed on update, so a row first written

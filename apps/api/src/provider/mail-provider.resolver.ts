@@ -5,7 +5,6 @@ import { ZimbraService } from '../zimbra/zimbra.service';
 import { MemoryMailProvider } from './memory/memory-mail.provider';
 import { EwsService } from '../ews/ews.service';
 import { ConnectorRegistry } from './connector/connector.registry';
-import { legacyDefinitions } from './connector/legacy-definitions';
 
 /**
  * The single seam between the feature services and a concrete mail backend.
@@ -24,24 +23,16 @@ export class MailProviderResolver {
   constructor(
     private readonly zimbraService: ZimbraService,
     // Optional so the resolver still constructs where memory is not wired
-    // (unit tests, older DI graphs). ProviderModule always provides it; the
-    // env gate below — not its presence — decides whether it is handed out.
-    @Optional() private readonly memoryProvider?: MemoryMailProvider,
-    // Optional for the same reason (a few unit tests construct the resolver
-    // without it). ProviderModule imports EwsModule and always provides it;
-    // unlike memory there is NO env gate — the Institution table is what
-    // decides who is `ews`.
-    @Optional() private readonly ewsService?: EwsService,
-    // The connector registry is the single place a provider is declared.
-    // Optional only so direct construction (unit tests) with the three
-    // instances above keeps working; it then wraps them transitionally.
-    @Optional() registry?: ConnectorRegistry,
-  ) {
-    this.registry =
-      registry ?? new ConnectorRegistry(legacyDefinitions(zimbraService, memoryProvider, ewsService));
-  }
-
-  private readonly registry: ConnectorRegistry;
+    // (unit tests, older DI graphs). Whether memory is handed out is decided
+    // by its connector's `available()` gate, not by this reference.
+    @Optional() private readonly memoryProvider: MemoryMailProvider | undefined,
+    // Optional: EwsModule yields null without MAIL_CRED_KEY. Only used for the
+    // logout eviction hook; which provider serves a user comes from the registry.
+    @Optional() private readonly ewsService: EwsService | null | undefined,
+    // REQUIRED. A mis-wired DI graph must fail at boot, not quietly fall back
+    // to some other declaration of the providers.
+    private readonly registry: ConnectorRegistry,
+  ) {}
 
   forUser(user: Pick<User, 'provider'>): MailProvider {
     // A 400, not a 500, for an unknown or unavailable provider: this is also

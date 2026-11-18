@@ -3,6 +3,7 @@ import { CalendarService } from './calendar.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { ZimbraService } from '../zimbra/zimbra.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
+import { testResolver } from '../provider/connector/testing';
 import { DocsService } from '../docs/docs.service';
 
 /** `provider` is what MailProviderResolver.forUser reads — the DB always
@@ -30,7 +31,7 @@ export function makeService() {
   const docs = { createMinutesDocument: jest.fn() } as unknown as DocsService;
   const service = new CalendarService(
     prisma,
-    new MailProviderResolver(zimbraStub as unknown as ZimbraService),
+    testResolver(zimbraStub as unknown as ZimbraService),
     docs,
   );
   return { service, prisma: prisma as any, docs: docs as any };

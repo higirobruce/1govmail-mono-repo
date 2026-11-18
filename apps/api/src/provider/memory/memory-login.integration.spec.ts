@@ -4,6 +4,7 @@ import { AuthService } from '../../auth/auth.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ZimbraService } from '../../zimbra/zimbra.service';
 import { MailProviderResolver } from '../mail-provider.resolver';
+import { testResolver } from '../connector/testing';
 import { AuditService } from '../../common/audit/audit.service';
 import { InstitutionRegistry } from '../../auth/institution.registry';
 import { MailSession } from '../mail-session';
@@ -34,7 +35,7 @@ function makeHarness() {
   const memoryProvider = new MemoryMailProvider(store);
   const zimbra = { authenticate: jest.fn(), verifyTwoFactor: jest.fn() } as unknown as ZimbraService;
   // The real resolver, wired with the real memory provider — the gate under test.
-  const resolver = new MailProviderResolver(zimbra, memoryProvider);
+  const resolver = testResolver(zimbra, memoryProvider);
 
   const prisma = {
     user: {

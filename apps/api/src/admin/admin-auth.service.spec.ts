@@ -1,6 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AdminAuthService, ADMIN_SESSION_TTL_MS } from './admin-auth.service';
+import * as passwordModule from '../common/crypto/password';
 import { hashPassword } from '../common/crypto/password';
 import { AuditService } from '../common/audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -99,5 +100,27 @@ describe('AdminAuthService.logout', () => {
     await service.logout('the-token', { adminUserId: 'a1', email: 'it@risa.gov.rw' });
     expect(prisma.adminSession.deleteMany).toHaveBeenCalledWith({ where: { token: 'the-token' } });
     expect(audit.record).toHaveBeenCalledWith('ADMIN_LOGOUT', expect.objectContaining({ adminUserId: 'a1' }));
+  });
+});
+
+describe('AdminAuthService.login timing', () => {
+  it('runs a scrypt verification on every refusal path, including unknown and inactive accounts', async () => {
+    const { service, prisma, active } = make();
+    const spy = jest.spyOn(passwordModule, 'verifyPassword');
+    try {
+      prisma.adminUser.findUnique.mockResolvedValue(null);
+      await expect(service.login({ email: 'ghost@risa.gov.rw', password: 'x' }, {})).rejects.toThrow(UnauthorizedException);
+      prisma.adminUser.findUnique.mockResolvedValue({ ...active, isActive: false });
+      await expect(service.login({ email: active.email, password: 'correct-horse' }, {})).rejects.toThrow(UnauthorizedException);
+      prisma.adminUser.findUnique.mockResolvedValue(active);
+      await expect(service.login({ email: active.email, password: 'wrong' }, {})).rejects.toThrow(UnauthorizedException);
+      expect(spy).toHaveBeenCalledTimes(3);
+      // The unknown/inactive branches verify against a real scrypt hash, not a short-circuit.
+      expect(spy.mock.calls[0][1]).toMatch(/^scrypt\$/);
+      expect(spy.mock.calls[1][1]).toMatch(/^scrypt\$/);
+      expect(spy.mock.calls[1][1]).not.toBe(active.passwordHash);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

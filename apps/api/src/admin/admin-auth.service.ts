@@ -3,13 +3,17 @@ import { JwtService } from '@nestjs/jwt';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../common/audit/audit.service';
-import { verifyPassword } from '../common/crypto/password';
+import { hashPassword, verifyPassword } from '../common/crypto/password';
 import { AdminLoginDto } from './dto/admin-login.dto';
 import { ADMIN_AUDIENCE, ADMIN_SUB_PREFIX } from './strategies/admin-jwt.strategy';
 
 /** Shorter than user sessions: this token can reconfigure the platform. */
 export const ADMIN_SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const INVALID = 'Invalid email or password.';
+// A real scrypt hash nobody can match. Verified against when the account is
+// unknown or inactive, so every login path pays the same scrypt cost and the
+// response time cannot reveal which administrators exist.
+const DUMMY_HASH = hashPassword(randomUUID());
 
 export interface AdminRequestContext {
   ip?: string | null;
@@ -28,10 +32,13 @@ export class AdminAuthService {
     const email = dto.email.trim().toLowerCase();
     const admin = await this.prisma.adminUser.findUnique({ where: { email } });
 
-    // verifyPassword never throws. Run it even when the row is missing is not
-    // possible without a stored hash, so unknown/inactive/wrong all converge on
-    // the same refusal below.
-    const ok = !!admin && admin.isActive && verifyPassword(dto.password, admin.passwordHash);
+    // Always run one scrypt verification, against a dummy hash when there is
+    // no usable account, so unknown, inactive and wrong-password are
+    // indistinguishable by timing as well as by message. verifyPassword never
+    // throws.
+    const usable = !!admin && admin.isActive;
+    const matches = verifyPassword(dto.password, usable ? admin!.passwordHash : DUMMY_HASH);
+    const ok = usable && matches;
     if (!ok || !admin) {
       // Never put dto.password anywhere in here.
       await this.audit.record('ADMIN_LOGIN_FAILURE', {

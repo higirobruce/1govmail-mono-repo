@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useAdminAuth, useAdminAuthHydration } from '@/lib/stores/adminAuth';
+import { useAdminAuth, useAdminAuthHydration } from '@/stores/adminAuth.store';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';

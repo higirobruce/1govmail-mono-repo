@@ -3,7 +3,7 @@ import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import AdminLoginPage from './page';
 import { adminApi } from '@/lib/adminApi';
-import { useAdminAuth } from '@/lib/stores/adminAuth';
+import { useAdminAuth } from '@/stores/adminAuth.store';
 
 const push = vi.fn();
 const replace = vi.fn();

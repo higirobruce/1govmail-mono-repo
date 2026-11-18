@@ -7,15 +7,27 @@ Run by a human, once per VM, in order. Do `10.10.94.154` completely, then `10.10
 | `10.10.94.154` | host systemd (api + web) |
 | `10.10.94.155` | docker TLS edge fronting host systemd; domain-bound `test1.risa.gov.rw` |
 
-Commands below run from the API directory on the VM (`apps/api` of the deployed tree) unless stated otherwise. On `.155` the app itself is host systemd, so the steps are identical; only the browser URL uses `https://test1.risa.gov.rw`.
+On the VMs the app lives at `/opt/govmail/{api,web}`; the API env file is `/opt/govmail/api.env` (mode 600). Commands run from `/opt/govmail/api` unless stated otherwise. Services (systemd, all enabled): `govmail-postgres`, `govmail-api`, `govmail-web`. On `.155` the app itself is host systemd, so the steps are identical; only the browser URL uses `https://test1.risa.gov.rw`.
+
+> **SSH gotcha for `10.10.94.154`.** Its sshd accepts your public key, but if your local key has a passphrase and is not in the agent, plain `sshpass ssh` **hangs forever** at "Server accepts key". An open port 22 plus a hang does not mean the VPN is down. **Always pass `-o PubkeyAuthentication=no` on `ssh` and `scp` to `.154`.** Both VMs are reached over the FortiClient VPN, whose "Disconnected" status is not reliable: probe port 22 instead (`nc -vz 10.10.94.154 22`).
+
+## Release note: Exchange timeout becomes bounded
+
+An Exchange institution saved through the admin screen now stores `timeoutMs: 30000`. EWS previously had **no** timeout at all, so calls that were unbounded, notably large attachment uploads and downloads, become bounded at 30 seconds once an administrator saves that institution. Zimbra is unaffected (its declared default is 15000, matching what it already used). If you expect very large attachment transfers on Exchange, **raise the timeout on that institution after onboarding it.**
 
 ## Before you deploy (once)
 
 1. **Check the institution provider values.** On either VM:
 
+   There is no `psql` on the VMs, so use the API's own `pg` driver (read-only):
+
    ```sh
-   psql "$DATABASE_URL" -c 'SELECT DISTINCT "provider" FROM "institutions";'
+   cd /opt/govmail/api
+   set -a; . /opt/govmail/api.env; set +a
+   node -e 'const {Client}=require("pg");const c=new Client({connectionString:process.env.DATABASE_URL});c.connect().then(()=>c.query("SELECT DISTINCT \"provider\" FROM \"institutions\"")).then(r=>{console.log(r.rows);return c.end()})'
    ```
+
+   (Locally with `psql`: `SELECT DISTINCT "provider" FROM "institutions";`.)
 
    The migration's backfill fills `config` only for `zimbra` and `ews` rows. Any other value leaves an empty config. Expect only `zimbra` and `ews`. **If anything else appears, stop and ask before continuing.**
 
@@ -25,9 +37,22 @@ Commands below run from the API directory on the VM (`apps/api` of the deployed 
 
 ### 1. Apply the migration
 
-Migrations here are hand-authored. **Never run `prisma migrate dev`**: it offers to drop hand-created indexes that are not in `schema.prisma` (`attachment_embeddings_embedding_hnsw`, `documents_orgVisible_idx`), which is destructive.
+**Never run `prisma migrate dev`**: it offers to drop hand-created indexes that are not in `schema.prisma` (`attachment_embeddings_embedding_hnsw`, `documents_orgVisible_idx`), which is destructive.
 
 **Do not use `prisma db execute --file`.** It is not supported in this Prisma version and silently applies nothing, so it looks like success.
+
+**There is no `psql` client on either VM** (they run an embedded PostgreSQL 16.4 without one), so the `psql` recipe below does not work there. On the VMs:
+
+```sh
+cd /opt/govmail/api
+set -a; . /opt/govmail/api.env; set +a
+npx prisma migrate deploy
+npx prisma migrate status
+```
+
+`migrate deploy` applies pending migrations from the committed `migrations/` directory with no drift detection, so it will not offer to drop the hand-created indexes. `migrate status` should report the schema is up to date.
+
+*Local development only (a machine that has `psql`):*
 
 ```sh
 psql "$DATABASE_URL" -1 -f prisma/migrations/20261118090000_connector_admin/migration.sql
@@ -35,16 +60,9 @@ npx prisma migrate resolve --applied 20261118090000_connector_admin
 npx prisma generate
 ```
 
-`-1` runs the file in one transaction, so a failure leaves nothing half-applied. Check it:
-
-```sh
-psql "$DATABASE_URL" -c '\d connector_health'
-npx prisma migrate status
-```
-
 ### 2. Set `MAIL_CRED_KEY`
 
-Required. Set it in the API's environment file to a value **distinct from `JWT_SECRET`**:
+Required. Set it in `/opt/govmail/api.env` (keep mode 600) to a value **distinct from `JWT_SECRET`**:
 
 ```sh
 openssl rand -hex 32
@@ -57,15 +75,16 @@ If the box already has `MAIL_CRED_KEY` (Exchange mailboxes in use), leave it unc
 ### 3. Restart the API
 
 ```sh
-sudo systemctl restart <api-service-name>
-sudo systemctl status <api-service-name> --no-pager
+sudo systemctl restart govmail-api govmail-web
+sudo systemctl status govmail-api govmail-web --no-pager
 ```
 
-Find the unit name with `systemctl list-units --type=service | grep -i -E '1gov|mail|api'` (the name is not recorded in this repo, so confirm it rather than guess). Confirm it is `active (running)` and the log shows no boot error.
+Confirm both are `active (running)` and `journalctl -u govmail-api -n 50 --no-pager` shows no boot error.
 
 ### 4. Create the first administrator
 
 ```sh
+cd /opt/govmail/api
 node dist/src/scripts/admin-create.js <email> <password>
 ```
 

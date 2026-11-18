@@ -1,3 +1,4 @@
+import { connectorCache } from '../provider/connector/connector.cache';
 import { Injectable, UnauthorizedException, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -6,7 +7,7 @@ import { MailProviderResolver } from '../provider/mail-provider.resolver';
 import { ProviderAuthResult } from '../provider/provider-types';
 import { MailProvider } from '../provider/mail-provider.interface';
 import { AuditService } from '../common/audit/audit.service';
-import { InstitutionRegistry } from './institution.registry';
+import { emailDomainOf, InstitutionRegistry } from './institution.registry';
 import { LoginDto } from './dto/login.dto';
 
 export interface AuthContext {
@@ -17,6 +18,21 @@ export interface AuthContext {
 interface ResolvedInstitution {
   provider: string;
   institutionId: string;
+}
+
+/**
+ * The institution dropdown is gone, so the only unresolved-institution failure
+ * a real user can reach is "my address domain is not registered" — say exactly
+ * that, and name the domain they typed (which tells them nothing they did not
+ * just type). An explicit institution/zimbraHost only arrives from an older
+ * client, where naming a domain would be misleading.
+ */
+function unresolvedInstitutionMessage(dto: LoginDto): string {
+  if (dto.institution || dto.zimbraHost) return 'Unknown institution.';
+  const domain = emailDomainOf(dto.email);
+  return domain
+    ? `${domain} isn't set up on 1Gov Mail yet — contact your IT administrator.`
+    : 'Enter your full work email address.';
 }
 
 @Injectable()
@@ -34,13 +50,16 @@ export class AuthService {
   async login(dto: LoginDto, ctx: AuthContext = {}) {
     const { email, password } = dto;
 
+    // No institution and no legacy host means the current web client, which
+    // sends email + password only — the institution comes from the address
+    // domain. Explicit values still win so older clients are unaffected.
     const inst = dto.institution
       ? await this.institutionRegistry.resolve(dto.institution)
       : dto.zimbraHost
         ? await this.institutionRegistry.resolveByHost(dto.zimbraHost)
-        : null;
+        : await this.institutionRegistry.resolveByEmail(email);
     if (!inst) {
-      throw new BadRequestException('Unknown institution. Pick your institution from the list.');
+      throw new BadRequestException(unresolvedInstitutionMessage(dto));
     }
     if (dto.zimbraHost && !dto.institution) {
       this.logger.warn(`Legacy zimbraHost login for ${inst.id} — client should send institution`);
@@ -64,6 +83,8 @@ export class AuthService {
     const zimbraHost = inst.host;
     const resolvedInstitution: ResolvedInstitution = { provider: inst.provider, institutionId: inst.id };
 
+    // Resolved once so the first leg and any 2FA challenge see the same policy.
+    const connector = connectorCache.get(inst.id);
     let zimbraResult: ProviderAuthResult;
     try {
       // EWS needs the institution's NTLM domain (Institution.ewsDomain →
@@ -73,6 +94,9 @@ export class AuthService {
       // credential blob, and createSession stores it unchanged.
       zimbraResult = await provider.authenticate(zimbraHost, email, password, {
         ntlmDomain: inst.ewsDomain ?? undefined,
+        // Same timeout/TLS the connection test used. Absent until the cache
+        // has the institution; the transport then keeps its own defaults.
+        connector,
       });
     } catch (err) {
       await this.audit.record('LOGIN_FAILURE', {
@@ -99,6 +123,10 @@ export class AuthService {
           preAuthToken: zimbraResult.authToken,
           provider: resolvedInstitution.provider,
           institutionId: resolvedInstitution.institutionId,
+          // The connection policy the first leg used (timeout / TLS only, no
+          // secrets), so the second leg has no session to resolve it from yet
+          // must still talk to the server the same way.
+          connectorPolicy: connector?.explicit,
         },
         { expiresIn: '5m' },
       );
@@ -122,6 +150,7 @@ export class AuthService {
       preAuthToken: string;
       provider?: string;
       institutionId?: string;
+      connectorPolicy?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean };
     };
     try {
       payload = this.jwt.verify(twoFactorToken) as typeof payload;
@@ -146,6 +175,7 @@ export class AuthService {
         email,
         preAuthToken,
         code,
+        { explicit: payload.connectorPolicy },
       );
     } catch (err) {
       await this.audit.record('LOGIN_2FA_FAILURE', {

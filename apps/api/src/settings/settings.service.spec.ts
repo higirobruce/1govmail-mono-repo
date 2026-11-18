@@ -2,6 +2,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { SettingsService } from './settings.service';
 import { ZimbraService } from '../zimbra/zimbra.service';
 import { MailProviderResolver } from '../provider/mail-provider.resolver';
+import { testResolver } from '../provider/connector/testing';
 import { CapabilityNotSupportedError } from '../provider/capability.error';
 import { EwsCrypto } from '../ews/ews-crypto';
 
@@ -10,7 +11,7 @@ import { EwsCrypto } from '../ews/ews-crypto';
 // provider-bearing user row (as the DB always returns) for the mock to be
 // reached at all — and the Zimbra-only extras keep coming from `zimbra()`.
 const makeResolver = (zimbra: any) =>
-  new MailProviderResolver(zimbra as ZimbraService);
+  testResolver(zimbra as ZimbraService);
 
 function makePrisma() {
   return {
@@ -208,7 +209,7 @@ describe('SettingsService AI profile', () => {
       });
       expect(zimbra.getIdentities).not.toHaveBeenCalled();
       expect(zimbra.galSelfLookup).toHaveBeenCalledWith(
-        { host: 'zimbra.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf' },
+        { host: 'zimbra.example.com', email: 'bruce@risa.gov.rw', authToken: 'tok', csrfToken: 'csrf', connector: expect.any(Object) },
         'bruce@risa.gov.rw',
       );
     });
@@ -297,6 +298,11 @@ describe('SettingsService getSettings', () => {
       serverPrefs: true,
       changePassword: true,
       twoFactor: true,
+      structuredSearch: true,
+      galSearch: true,
+      freeBusy: true,
+      attachmentUpload: true,
+      inviteReply: true,
     });
   });
 
@@ -335,6 +341,7 @@ describe('SettingsService getSettings', () => {
       email: 'bruce@risa.gov.rw',
       authToken: 'tok',
       csrfToken: 'csrf',
+      connector: expect.any(Object),
     };
     expect(zimbra.getPrefs).toHaveBeenCalledWith(session);
     expect(zimbra.getIdentities).toHaveBeenCalledWith(session);

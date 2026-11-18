@@ -25,7 +25,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   // Pre-auth two-factor challenge tokens are verified manually in
   // AuthService.loginTwoFactor and never reach this guard-backed strategy,
   // so `payload.sub` here is always a real user id, never 'zimbra:two-factor'.
-  async validate(req: Request, payload: { sub: string; email: string }) {
+  async validate(req: Request, payload: { sub: string; email: string; aud?: string | string[] }) {
+    // Administrator tokens share JWT_SECRET but are a separate identity: they
+    // must never authenticate against a mailbox-user route.
+    const aud = Array.isArray(payload?.aud) ? payload.aud : [payload?.aud];
+    if (aud.includes('admin') || String(payload?.sub ?? '').startsWith('admin:')) {
+      throw new UnauthorizedException();
+    }
+
     const token = ExtractJwt.fromAuthHeaderAsBearerToken()(req);
     if (!token) throw new UnauthorizedException();
 

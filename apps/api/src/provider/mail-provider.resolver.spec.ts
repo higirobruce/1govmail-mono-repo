@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { MailProviderResolver } from './mail-provider.resolver';
+import { testResolver } from './connector/testing';
 import { ZimbraService } from '../zimbra/zimbra.service';
 import { MemoryMailProvider } from './memory/memory-mail.provider';
 import { MemoryStore } from './memory/memory-store';
@@ -12,7 +13,17 @@ describe('MailProviderResolver', () => {
   // reference, so no MAIL_CRED_KEY / transport is needed here. `evictSession`
   // lets the logout-eviction path (below) assert delegation.
   const ewsService = { name: 'ews', evictSession: jest.fn() } as unknown as EwsService;
-  const resolver = new MailProviderResolver(zimbraService, memoryProvider, ewsService);
+  const resolver = testResolver(zimbraService, memoryProvider, ewsService);
+
+  // The EWS connector is available only when MAIL_CRED_KEY is set (an ews
+  // institution nobody could log into must not be creatable), so the suite
+  // sets a throwaway key and restores whatever was there.
+  const savedKey = process.env.MAIL_CRED_KEY;
+  beforeAll(() => { process.env.MAIL_CRED_KEY = 'test-key-resolver-spec'; });
+  afterAll(() => {
+    if (savedKey === undefined) delete process.env.MAIL_CRED_KEY;
+    else process.env.MAIL_CRED_KEY = savedKey;
+  });
 
   // The env gate leaks across tests otherwise: each memory case sets it
   // explicitly and this clears it so a stray 'true' can't turn a later
@@ -35,7 +46,16 @@ describe('MailProviderResolver', () => {
     expect(() => resolver.forUser({ provider: 'memory' } as any)).toThrow(/not supported on this server/i);
   });
 
-  it('returns the EwsService for ews users unconditionally (Institution table is the gate)', () => {
+  it('refuses ews, naming MAIL_CRED_KEY, when the key is absent', () => {
+    delete process.env.MAIL_CRED_KEY;
+    try {
+      expect(() => resolver.forUser({ provider: 'ews' } as any)).toThrow(/MAIL_CRED_KEY/);
+    } finally {
+      process.env.MAIL_CRED_KEY = 'test-key-resolver-spec';
+    }
+  });
+
+  it('returns the EwsService for ews users whenever MAIL_CRED_KEY is set (no other env gate)', () => {
     expect(resolver.forUser({ provider: 'zimbra' } as any)).toBe(zimbraService);
     expect(resolver.forUser({ provider: 'ews' } as any)).toBe(ewsService);
   });

@@ -1,6 +1,7 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { buildMailSession } from './mail-session';
 import { EwsCrypto } from '../ews/ews-crypto';
+import { connectorCache } from './connector/connector.cache';
 
 describe('buildMailSession', () => {
   const ORIGINAL_MAIL_CRED_KEY = process.env.MAIL_CRED_KEY;
@@ -24,6 +25,7 @@ describe('buildMailSession', () => {
         authToken: blob,
         csrfToken: null,
         provider: 'ews',
+        institutionId: null,
       };
 
       const session = buildMailSession(user);
@@ -32,6 +34,7 @@ describe('buildMailSession', () => {
         host: 'mail.example.gov.rw',
         email: 'jdoe@example.gov.rw',
         credentials: { username: 'MINAFFET\\jdoe', password: 'hunter2' },
+        connector: expect.any(Object),
       });
       expect(session.authToken).toBeUndefined();
       expect(session.csrfToken).toBeUndefined();
@@ -45,6 +48,7 @@ describe('buildMailSession', () => {
         authToken: null,
         csrfToken: null,
         provider: 'ews',
+        institutionId: null,
       };
       // A null/empty credential blob must NOT reach EwsCrypto.decrypt (a cryptic
       // error); it means the session is gone → surface a clean re-login prompt.
@@ -66,6 +70,7 @@ describe('buildMailSession', () => {
         authToken: 'irrelevant-blob',
         csrfToken: null,
         provider: 'ews',
+        institutionId: null,
       };
 
       expect(() => fresh.buildMailSession(user)).toThrow(/MAIL_CRED_KEY/);
@@ -80,6 +85,7 @@ describe('buildMailSession', () => {
         authToken: 'token123',
         csrfToken: 'csrf456',
         provider: 'zimbra',
+        institutionId: null,
       };
 
       const session = buildMailSession(user);
@@ -89,6 +95,7 @@ describe('buildMailSession', () => {
         email: 'user@example.com',
         authToken: 'token123',
         csrfToken: 'csrf456',
+        connector: expect.any(Object),
       });
     });
 
@@ -99,6 +106,7 @@ describe('buildMailSession', () => {
         authToken: null,
         csrfToken: 'csrf456',
         provider: 'zimbra',
+        institutionId: null,
       };
 
       const session = buildMailSession(user);
@@ -114,6 +122,7 @@ describe('buildMailSession', () => {
         authToken: 'token123',
         csrfToken: null,
         provider: 'zimbra',
+        institutionId: null,
       };
 
       const session = buildMailSession(user);
@@ -129,6 +138,7 @@ describe('buildMailSession', () => {
         authToken: null,
         csrfToken: null,
         provider: 'zimbra',
+        institutionId: null,
       };
 
       const session = buildMailSession(user);
@@ -136,5 +146,38 @@ describe('buildMailSession', () => {
       expect(session.authToken).toBeUndefined();
       expect(session.csrfToken).toBeUndefined();
     });
+  });
+});
+
+describe('buildMailSession connector', () => {
+  const zimbraUser = {
+    zimbraHost: 'mail.example.com', email: 'a@example.com', authToken: 'tok', csrfToken: 'c',
+    provider: 'zimbra', institutionId: 'risa',
+  };
+
+  it('attaches the cached connector for the user\'s institution', () => {
+    connectorCache.clear();
+    connectorCache.set('risa', {
+      key: 'zimbra', config: { host: 'x' }, explicit: { timeoutMs: 5000 },
+      capabilities: { ...connectorCache.defaultsFor('zimbra').capabilities, freeBusy: false },
+    });
+    const s = buildMailSession(zimbraUser);
+    expect(s.connector!.explicit!.timeoutMs).toBe(5000);
+    expect(s.connector!.capabilities.freeBusy).toBe(false);
+    connectorCache.clear();
+  });
+
+  it('ignores a cached entry whose connector key does not match the user\'s provider', () => {
+    connectorCache.clear();
+    connectorCache.set('risa', {
+      key: 'ews', config: {},
+      capabilities: connectorCache.defaultsFor('ews').capabilities,
+    });
+    expect(buildMailSession(zimbraUser).connector!.key).toBe('zimbra');
+    connectorCache.clear();
+  });
+
+  it('is synchronous', () => {
+    expect(buildMailSession({ ...zimbraUser, institutionId: null })).not.toBeInstanceOf(Promise);
   });
 });

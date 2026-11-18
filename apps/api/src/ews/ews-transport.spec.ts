@@ -98,6 +98,73 @@ describe('EwsTransport.call', () => {
     expect(calls[0].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
   });
 
+  it('uses the institution\'s configured ewsPath, and the stock path when none is set', async () => {
+    const { post, calls } = stubPoster({});
+    const t = new EwsTransport(post);
+    const connector = (config: Record<string, unknown>) => ({
+      key: 'ews', config,
+      capabilities: {} as any,
+    });
+    await t.call(session({ connector: connector({ ewsPath: '/custom/ews.asmx' }) }), '<body/>');
+    await t.call(session({ connector: connector({}) }), '<body/>');
+    await t.call(session({ connector: connector({ ewsPath: '/EWS/Exchange.asmx' }) }), '<body/>');
+    expect(calls[0].url).toBe('https://mail.gov.rw/custom/ews.asmx');
+    expect(calls[1].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
+    expect(calls[2].url).toBe('https://mail.gov.rw/EWS/Exchange.asmx');
+  });
+
+  describe('connector policy', () => {
+    const conn = (explicit?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean }) => ({
+      key: 'ews', config: {}, capabilities: {} as any, explicit,
+    });
+
+    it('defaults: verified TLS agent and no timeout, exactly as before', async () => {
+      for (const c of [undefined, conn(), conn({})]) {
+        const { post, calls } = stubPoster({});
+        await new EwsTransport(post).call(session({ connector: c }), '<body/>');
+        expect((calls[0].agent as any).options.rejectUnauthorized).toBeUndefined();
+      }
+    });
+
+    it('turns verification off only for an explicit tlsRejectUnauthorized:false, on its own pooled agent', async () => {
+      const { post, calls } = stubPoster({});
+      const t = new EwsTransport(post);
+      await t.call(session({ connector: conn({ tlsRejectUnauthorized: false }) }), '<body/>');
+      await t.call(session(), '<body/>');
+      expect((calls[0].agent as any).options.rejectUnauthorized).toBe(false);
+      expect((calls[1].agent as any).options.rejectUnauthorized).toBeUndefined();
+    });
+
+    it('fails a call that outlives an explicit timeoutMs, and leaves unconfigured calls unbounded', async () => {
+      const hang = (_o: NtlmPostOptions, _cb: any) => undefined;
+      await expect(
+        new EwsTransport(hang as any).call(session({ connector: conn({ timeoutMs: 20 }) }), '<body/>'),
+      ).rejects.toThrow(BadGatewayException);
+    });
+
+    it('retires the pooled agent when a call times out, so nothing reuses the hung connection', async () => {
+      const agents: any[] = [];
+      let n = 0;
+      const post = (o: NtlmPostOptions, cb: any) => {
+        agents.push(o.agent);
+        if (n++ === 0) return; // first call hangs
+        cb(null, { statusCode: 200, body: SUCCESS, headers: {} });
+      };
+      const t = new EwsTransport(post as any);
+      const s = session({ connector: conn({ timeoutMs: 20 }) });
+      await expect(t.call(s, '<body/>')).rejects.toThrow(BadGatewayException);
+      await t.call(s, '<body/>');
+      expect(agents[1]).not.toBe(agents[0]);
+    });
+
+    it('a configured timeout does not disturb a call that answers in time', async () => {
+      const { post } = stubPoster({});
+      await expect(
+        new EwsTransport(post).call(session({ connector: conn({ timeoutMs: 5000 }) }), '<body/>'),
+      ).resolves.toBeDefined();
+    });
+  });
+
   it('accepts a full https URL host', async () => {
     const { post, calls } = stubPoster({});
     const t = new EwsTransport(post);

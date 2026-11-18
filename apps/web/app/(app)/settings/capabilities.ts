@@ -9,6 +9,10 @@
  * "render it" — so the gating can only ever hide a section a backend has
  * explicitly disclaimed, never hide one by accident.
  *
+ * `freeBusy`, `attachmentUpload` and `inviteReply` gate controls outside the
+ * settings page (calendar, compose); they read the same cached `['settings']`
+ * query through `useCapabilities`.
+ *
  * Note `twoFactor` gates nothing on the settings page: 2FA is login-time and
  * there is no enrolment UI here. It is carried so the flag set matches the
  * API's.
@@ -24,6 +28,11 @@ export const ALL_CAPABILITIES: SettingsCapabilities = {
   serverPrefs: true,
   changePassword: true,
   twoFactor: true,
+  structuredSearch: true,
+  galSearch: true,
+  freeBusy: true,
+  attachmentUpload: true,
+  inviteReply: true,
 };
 
 export function resolveCapabilities(
@@ -36,5 +45,10 @@ export function resolveCapabilities(
     serverPrefs:    raw.serverPrefs    ?? true,
     changePassword: raw.changePassword ?? true,
     twoFactor:      raw.twoFactor      ?? true,
+    structuredSearch: raw.structuredSearch ?? true,
+    galSearch:        raw.galSearch        ?? true,
+    freeBusy:         raw.freeBusy         ?? true,
+    attachmentUpload: raw.attachmentUpload ?? true,
+    inviteReply:      raw.inviteReply      ?? true,
   };
 }

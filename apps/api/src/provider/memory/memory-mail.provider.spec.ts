@@ -24,7 +24,7 @@ describe('MemoryMailProvider — auth + reads', () => {
   it('name and capabilities', () => {
     const { provider } = setup();
     expect(provider.name).toBe('memory');
-    expect(provider.capabilities).toEqual({ signatures: true, identities: true, serverPrefs: true, changePassword: true, twoFactor: true });
+    expect(provider.capabilities).toEqual({ signatures: true, identities: true, serverPrefs: true, changePassword: true, twoFactor: true, structuredSearch: true, galSearch: false, freeBusy: false, attachmentUpload: false, inviteReply: false });
   });
 
   it('getFolders returns the seeded folders; unauthenticated session throws', async () => {

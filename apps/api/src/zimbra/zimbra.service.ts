@@ -6,7 +6,10 @@ import {
   Logger,
 } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
+import { buildZimbraAuthRequest } from './zimbra-auth-request';
 import { MailSession } from '../provider/mail-session';
+import type { ResolvedConnector } from '../provider/connector/connector.types';
+import * as https from 'https';
 import {
   ProviderAuthResult,
   ProviderContact,
@@ -77,6 +80,11 @@ export function buildZimbraQuery(f: MailSearchFilter): string {
   return p.join(' ');
 }
 
+/** Today's client timeout, kept as the default so unconfigured institutions behave as before. */
+export const ZIMBRA_DEFAULT_TIMEOUT_MS = 15000;
+/** Shared agent for institutions whose administrator turned TLS verification off (lab servers). */
+const INSECURE_TLS_AGENT = new https.Agent({ rejectUnauthorized: false });
+
 @Injectable()
 export class ZimbraService implements MailProvider {
   readonly name = 'zimbra' as const;
@@ -93,6 +101,11 @@ export class ZimbraService implements MailProvider {
     serverPrefs: true,
     changePassword: true,
     twoFactor: true,
+    structuredSearch: true,
+    galSearch: true,
+    freeBusy: true,
+    attachmentUpload: true,
+    inviteReply: true,
   } as const;
 
   private readonly logger = new Logger(ZimbraService.name);
@@ -106,7 +119,12 @@ export class ZimbraService implements MailProvider {
    *   - "https://mail.company.com:443"  → used as-is
    *   - "http://mail.company.com:8080"  → used as-is (self-hosted HTTP)
    */
-  private buildClient(host: string, authToken?: string, csrfToken?: string): AxiosInstance {
+  private buildClient(
+    host: string,
+    authToken?: string,
+    csrfToken?: string,
+    connector?: Pick<ResolvedConnector, 'explicit'>,
+  ): AxiosInstance {
     const baseURL = host.startsWith('http://') || host.startsWith('https://')
       ? host
       : `https://${host}`;
@@ -122,7 +140,15 @@ export class ZimbraService implements MailProvider {
       headers['X-Zimbra-Csrf-Token'] = csrfToken;
     }
 
-    const client = axios.create({ baseURL, headers, timeout: 15000 });
+    // Historical behaviour (15 s, default TLS verification) holds unless the
+    // institution's administrator stored a value; see ResolvedConnector.explicit.
+    const explicit = connector?.explicit;
+    const client = axios.create({
+      baseURL,
+      headers,
+      timeout: explicit?.timeoutMs ?? ZIMBRA_DEFAULT_TIMEOUT_MS,
+      ...(explicit?.tlsRejectUnauthorized === false ? { httpsAgent: INSECURE_TLS_AGENT } : {}),
+    });
 
     // ── Debug interceptors ────────────────────────────────────────────────────
     // Visible at LOG level so they appear in dev without changing log level.
@@ -227,22 +253,11 @@ export class ZimbraService implements MailProvider {
     host: string,
     email: string,
     password: string,
-    _opts?: { ntlmDomain?: string },
+    opts?: { ntlmDomain?: string; connector?: ResolvedConnector },
   ): Promise<ProviderAuthResult> {
-    const client = this.buildClient(host);
+    const client = this.buildClient(host, undefined, undefined, opts?.connector);
     try {
-      const response = await client.post('/service/soap', {
-        Body: {
-          AuthRequest: {
-            _jsns: 'urn:zimbraAccount',
-            account: { by: 'name', _content: email },
-            password: { _content: password },
-          },
-        },
-        Header: {
-          context: { _jsns: 'urn:zimbra', userAgent: { name: 'ZimbraClient' } },
-        },
-      });
+      const response = await client.post('/service/soap', buildZimbraAuthRequest(email, password));
 
       const authResponse = response.data?.Body?.AuthResponse;
       if (!authResponse) throw new UnauthorizedException('Invalid credentials');
@@ -303,8 +318,11 @@ export class ZimbraService implements MailProvider {
     email: string,
     preAuthToken: string,
     twoFactorCode: string,
+    opts?: { explicit?: ResolvedConnector['explicit'] },
   ): Promise<ProviderAuthResult> {
-    const client = this.buildClient(host);
+    // Same timeout/TLS as the first leg: an institution onboarded with TLS
+    // verification off must not pass leg one and then fail every 2FA user.
+    const client = this.buildClient(host, undefined, undefined, { explicit: opts?.explicit });
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -356,7 +374,7 @@ export class ZimbraService implements MailProvider {
   // ─── Folders ─────────────────────────────────────────────────────────────────
 
   async getFolders(s: MailSession): Promise<ProviderFolder[]> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       // No folder filter → Zimbra returns the entire folder hierarchy from root.
       // Passing folder:{l:'1'} is fragile on some Zimbra versions / virtual accounts.
@@ -402,7 +420,7 @@ export class ZimbraService implements MailProvider {
     limit = 50,
     offset = 0,
   ): Promise<ProviderMessagePage> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       // `inid:` searches by Zimbra folder ID (numeric).
       // `in:FolderName` is unreliable for non-ASCII names and doesn't accept IDs.
@@ -417,6 +435,11 @@ export class ZimbraService implements MailProvider {
             offset,
             html: 1,
             needExp: 1,
+            // `recip=2` = return the sender AND the recipients in `<e>`. At the
+            // default Zimbra returns only one role (the sender on received
+            // mail), so `to`/`cc` parse to [] and the row is persisted with no
+            // recipients at all — the list view then has no "To" to show.
+            recip: 2,
           },
         },
         Header: this.soapHeader(s.csrfToken),
@@ -434,7 +457,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async getMessage(s: MailSession, messageId: string): Promise<ProviderMessage> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -467,7 +490,7 @@ export class ZimbraService implements MailProvider {
     limit = 50,
     offset = 0,
   ): Promise<ProviderMessagePage> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       // NOTE: do NOT include `fetch` — fetching message bodies for every result
       // is extremely expensive and causes timeouts on large mailboxes.
@@ -481,6 +504,8 @@ export class ZimbraService implements MailProvider {
             sortBy: 'dateDesc',
             limit,
             offset,
+            // See getMessages — without this the hits carry no To/Cc addresses.
+            recip:  2,
           },
         },
         Header: this.soapHeader(s.csrfToken),
@@ -596,7 +621,7 @@ export class ZimbraService implements MailProvider {
     inlineImageAids: Array<{ aid: string; cid: string; ct: string }> = [],
     forwardedAttachments: Array<{ mid: string; part: string }> = [],
   ): Promise<{ id: string; conversationId: string | null }> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     const toAddrs  = payload.to.map((a) => ({ t: 't', a }));
     const ccAddrs  = (payload.cc  ?? []).map((a) => ({ t: 'c', a }));
     const bccAddrs = (payload.bcc ?? []).map((a) => ({ t: 'b', a }));
@@ -671,7 +696,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async deleteFolder(s: MailSession, folderId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -688,7 +713,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async emptyFolder(s: MailSession, folderId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -705,7 +730,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async renameFolder(s: MailSession, folderId: string, name: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -722,7 +747,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async deleteMessage(s: MailSession, messageId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -739,7 +764,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async markRead(s: MailSession, messageId: string, read: boolean): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -756,7 +781,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async moveMessage(s: MailSession, messageId: string, folderId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -773,7 +798,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async createFolder(s: MailSession, name: string, parentId?: string): Promise<ProviderFolder> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -913,7 +938,7 @@ export class ZimbraService implements MailProvider {
     query: string,
   ): Promise<Array<{ email: string; display: string }>> {
     if (!query || !query.trim()) return [];
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -951,7 +976,7 @@ export class ZimbraService implements MailProvider {
     limit = 500,
     offset = 0,
   ): Promise<ProviderContact[]> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -981,7 +1006,7 @@ export class ZimbraService implements MailProvider {
     s: MailSession,
     contact: Partial<ProviderContact>,
   ): Promise<ProviderContact> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     const attrs = mapProviderContactToZimbraAttrs(contact);
     try {
       const response = await client.post('/service/soap', {
@@ -1017,7 +1042,7 @@ export class ZimbraService implements MailProvider {
     id: string,
     contact: Partial<ProviderContact>,
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     const attrs = mapProviderContactToZimbraAttrs(contact);
     try {
       await client.post('/service/soap', {
@@ -1036,7 +1061,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async deleteContact(s: MailSession, id: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1060,7 +1085,7 @@ export class ZimbraService implements MailProvider {
    * Returns the Zimbra message ID of the saved draft.
    */
   async saveDraft(s: MailSession, payload: DraftPayload): Promise<string> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
 
     const buildAddr = (addrs: string[], type: string) =>
       addrs.filter(Boolean).map((a) => ({ t: type, a }));
@@ -1103,7 +1128,7 @@ export class ZimbraService implements MailProvider {
     startMs: number,
     endMs: number,
   ): Promise<ProviderEvent[]> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -1138,7 +1163,7 @@ export class ZimbraService implements MailProvider {
     s: MailSession,
     zimbraId: string,
   ): Promise<ProviderEventDetail | null> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -1163,7 +1188,7 @@ export class ZimbraService implements MailProvider {
     s: MailSession,
     payload: CalendarEventPayload,
   ): Promise<string> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -1189,7 +1214,7 @@ export class ZimbraService implements MailProvider {
     zimbraId: string,
     payload: ModifyCalendarEventPayload,
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1221,7 +1246,7 @@ export class ZimbraService implements MailProvider {
     inviteId: string,
     verb: 'ACCEPT' | 'DECLINE' | 'TENTATIVE',
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1241,7 +1266,7 @@ export class ZimbraService implements MailProvider {
   }
 
   async deleteCalendarEvent(s: MailSession, zimbraId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1261,7 +1286,7 @@ export class ZimbraService implements MailProvider {
 
   /** Fetch all user preferences as a flat key → value map. */
   async getPrefs(s: MailSession): Promise<Record<string, string>> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const res = await client.post('/service/soap', {
         Body: { GetPrefsRequest: { _jsns: 'urn:zimbraAccount' } },
@@ -1278,7 +1303,7 @@ export class ZimbraService implements MailProvider {
 
   /** Set one or more user preferences. */
   async modifyPrefs(s: MailSession, prefs: Record<string, string>): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     const pref = Object.entries(prefs).map(([name, _content]) => ({ name, _content }));
     try {
       await client.post('/service/soap', {
@@ -1292,7 +1317,7 @@ export class ZimbraService implements MailProvider {
 
   /** Return all user identities (primary + aliases). */
   async getIdentities(s: MailSession): Promise<ProviderIdentity[]> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const res = await client.post('/service/soap', {
         Body: { GetIdentitiesRequest: { _jsns: 'urn:zimbraAccount' } },
@@ -1316,7 +1341,7 @@ export class ZimbraService implements MailProvider {
     identityId: string,
     attrs: Record<string, string>,
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     const a = Object.entries(attrs)
       .filter(([, v]) => v !== '')          // Zimbra rejects empty-string _content for ID attrs
       .map(([name, _content]) => ({ name, _content }));
@@ -1337,7 +1362,7 @@ export class ZimbraService implements MailProvider {
 
   /** Return all email signatures. */
   async getSignatures(s: MailSession): Promise<ProviderSignature[]> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const res = await client.post('/service/soap', {
         Body: { GetSignaturesRequest: { _jsns: 'urn:zimbraAccount' } },
@@ -1364,7 +1389,7 @@ export class ZimbraService implements MailProvider {
     name: string,
     contentHtml: string,
   ): Promise<string> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const res = await client.post('/service/soap', {
         Body: {
@@ -1393,7 +1418,7 @@ export class ZimbraService implements MailProvider {
     name: string,
     contentHtml: string,
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1415,7 +1440,7 @@ export class ZimbraService implements MailProvider {
 
   /** Delete a signature by Zimbra ID. */
   async deleteSignature(s: MailSession, signatureId: string): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1439,7 +1464,7 @@ export class ZimbraService implements MailProvider {
     oldPassword: string,
     newPassword: string,
   ): Promise<void> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       await client.post('/service/soap', {
         Body: {
@@ -1469,7 +1494,7 @@ export class ZimbraService implements MailProvider {
     query: string,
   ): Promise<Array<{ email: string; display: string }>> {
     if (!query || !query.trim()) return [];
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -1516,7 +1541,7 @@ export class ZimbraService implements MailProvider {
   ): Promise<{ title: string | null; department: string | null; company: string | null }> {
     const none = { title: null, department: null, company: null };
     if (!email || !email.trim()) return none;
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {
@@ -1560,7 +1585,7 @@ export class ZimbraService implements MailProvider {
     startMs: number,
     endMs: number,
   ): Promise<ProviderFreeBusy> {
-    const client = this.buildClient(s.host, s.authToken, s.csrfToken);
+    const client = this.buildClient(s.host, s.authToken, s.csrfToken, s.connector);
     try {
       const response = await client.post('/service/soap', {
         Body: {

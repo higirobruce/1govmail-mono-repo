@@ -83,11 +83,22 @@ describe('resolveCapabilities', () => {
   it('passes explicit false through', () => {
     expect(resolveCapabilities(ALL_CAPABILITIES).signatures).toBe(true);
     expect(resolveCapabilities({ signatures: false, changePassword: false })).toEqual({
+      ...ALL_CAPABILITIES,
       signatures: false,
-      identities: true,
-      serverPrefs: true,
       changePassword: false,
-      twoFactor: true,
+    });
+  });
+
+  it('knows all ten flags, and resolves the five newer ones absent -> true, false -> false', () => {
+    expect(Object.keys(ALL_CAPABILITIES).sort()).toEqual([
+      'attachmentUpload', 'changePassword', 'freeBusy', 'galSearch', 'identities', 'inviteReply',
+      'serverPrefs', 'signatures', 'structuredSearch', 'twoFactor',
+    ]);
+    expect(resolveCapabilities({ signatures: false })).toMatchObject({
+      attachmentUpload: true, freeBusy: true, inviteReply: true, galSearch: true, structuredSearch: true,
+    });
+    expect(resolveCapabilities({ attachmentUpload: false, freeBusy: false, inviteReply: false })).toMatchObject({
+      attachmentUpload: false, freeBusy: false, inviteReply: false,
     });
   });
 });

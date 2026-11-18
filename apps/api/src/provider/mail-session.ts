@@ -1,6 +1,8 @@
 import { UnauthorizedException } from '@nestjs/common';
 import { User } from '@prisma/client';
 import { EwsCrypto } from '../ews/ews-crypto';
+import { connectorCache } from './connector/connector.cache';
+import { ResolvedConnector } from './connector/connector.types';
 
 export interface MailSession {
   host: string;
@@ -10,6 +12,10 @@ export interface MailSession {
   csrfToken?: string;
   /** EWS only (Phase 3): decrypted per request by this helper. */
   credentials?: { username: string; password: string };
+  /** The institution's resolved connector config (policy + effective
+   *  capabilities). Always set by buildMailSession; optional so hand-built
+   *  sessions in tests and internal helpers stay valid. */
+  connector?: ResolvedConnector;
 }
 
 /** The User columns a provider call needs: the session inputs plus
@@ -17,8 +23,16 @@ export interface MailSession {
  *  few internal helpers that are handed a user row rather than a userId — a
  *  session alone is not enough to pick a provider. */
 export type MailSessionUser = Pick<
-  User, 'zimbraHost' | 'email' | 'authToken' | 'csrfToken' | 'provider'
+  User, 'zimbraHost' | 'email' | 'authToken' | 'csrfToken' | 'provider' | 'institutionId'
 >;
+
+/** Synchronous, DB-free, and never throws: a missing institution, a null
+ *  institutionId, an empty config or an unknown provider all resolve to the
+ *  connector's declared defaults. */
+function connectorFor(user: MailSessionUser): ResolvedConnector {
+  const cached = connectorCache.get(user.institutionId);
+  return cached && cached.key === user.provider ? cached : connectorCache.defaultsFor(user.provider);
+}
 
 /**
  * Module-level, lazily-constructed `EwsCrypto`. `buildMailSession` is
@@ -65,6 +79,7 @@ export function buildMailSession(user: MailSessionUser): MailSession {
       host: user.zimbraHost,
       email: user.email,
       credentials,
+      connector: connectorFor(user),
     };
   }
 
@@ -73,5 +88,6 @@ export function buildMailSession(user: MailSessionUser): MailSession {
     email: user.email,
     authToken: user.authToken ?? undefined,
     csrfToken: user.csrfToken ?? undefined,
+    connector: connectorFor(user),
   };
 }

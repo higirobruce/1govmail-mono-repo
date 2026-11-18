@@ -5,6 +5,9 @@ import AdminLoginPage from './page';
 import { adminApi } from '@/lib/adminApi';
 import { useAdminAuth } from '@/stores/adminAuth.store';
 
+// jsdom + userEvent forms run 2-5s on a busy machine; the 5s default is too close.
+vi.setConfig({ testTimeout: 20000 });
+
 const push = vi.fn();
 const replace = vi.fn();
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push, replace }) }));

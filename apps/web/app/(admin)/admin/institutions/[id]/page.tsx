@@ -19,6 +19,7 @@ export default function InstitutionDetailPage() {
   const [institution, setInstitution] = useState<InstitutionDetail | null>(null);
   const [connectors, setConnectors] = useState<ConnectorInfo[]>([]);
   const [history, setHistory] = useState<HealthRecord[]>([]);
+  const [historyError, setHistoryError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Bumped on save so the editor remounts with the freshly saved values.
@@ -29,8 +30,14 @@ export default function InstitutionDetailPage() {
       const [inst, conns] = await Promise.all([adminApi.institutions.get(id), adminApi.connectors.list()]);
       setInstitution(inst);
       setConnectors(conns);
-      // History is secondary: if it fails, the page still works.
-      setHistory(await adminApi.institutions.healthHistory(id).catch(() => []));
+      // History is secondary: if it fails the page still works, but the panel
+      // must say it does not know, never that there are no checks.
+      try {
+        setHistory(await adminApi.institutions.healthHistory(id));
+        setHistoryError(false);
+      } catch {
+        setHistoryError(true);
+      }
       setError(null);
     } catch (e: any) {
       setError(e.message ?? 'Could not load this institution');
@@ -105,7 +112,7 @@ export default function InstitutionDetailPage() {
           setNotice('Saved.');
         }}
       />
-      <HealthHistory rows={history} />
+      <HealthHistory rows={history} error={historyError} />
     </AdminShell>
   );
 }

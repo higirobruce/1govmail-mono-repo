@@ -7,6 +7,9 @@ import { adminApi } from '@/lib/adminApi';
 import { useAdminAuth } from '@/stores/adminAuth.store';
 import { exchangeConnector, zimbraConnector, minaffetDetail } from '@/components/admin/test-fixtures';
 
+// jsdom + userEvent forms run 2-5s on a busy machine; the 5s default is too close.
+vi.setConfig({ testTimeout: 20000 });
+
 const push = vi.fn();
 const replace = vi.fn();
 vi.mock('next/navigation', () => ({
@@ -36,6 +39,14 @@ describe('InstitutionDetailPage', () => {
     api.connectors.list.mockResolvedValue([zimbraConnector, exchangeConnector]);
     api.institutions.get.mockResolvedValue({ ...minaffetDetail });
     api.institutions.healthHistory.mockResolvedValue([]);
+  });
+
+  it('says it could not load history rather than claiming there are no checks', async () => {
+    api.institutions.healthHistory.mockRejectedValueOnce(new Error('down'));
+    renderPage();
+    expect(await screen.findByText(/could not load check history/i)).toBeInTheDocument();
+    expect(screen.queryByText(/no checks recorded yet/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/NetBIOS/i)).toBeInTheDocument();
   });
 
   it('shows the recorded check history, or says there is none', async () => {

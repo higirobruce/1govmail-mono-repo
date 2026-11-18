@@ -35,4 +35,15 @@ describe('HealthHistory', () => {
     render(<HealthHistory rows={[older]} />);
     expect(screen.getByRole('listitem').querySelector('time')).toHaveAttribute('datetime', older.checkedAt);
   });
+
+  it('says it could not load, and not "no checks", when told the fetch failed', () => {
+    render(<HealthHistory rows={[]} error />);
+    expect(screen.getByRole('alert')).toHaveTextContent(/could not load check history/i);
+    expect(screen.queryByText(/no checks recorded yet/i)).toBeNull();
+  });
+
+  it('states the 20-row cap', () => {
+    render(<HealthHistory rows={[]} />);
+    expect(screen.getByText(/most recent 20/i)).toBeInTheDocument();
+  });
 });

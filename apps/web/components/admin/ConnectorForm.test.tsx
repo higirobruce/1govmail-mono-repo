@@ -7,6 +7,9 @@ import { HealthBadge } from './HealthBadge';
 import { CapabilityToggles } from './CapabilityToggles';
 import { exchangeConnector, unavailableExchange, zimbraConnector } from './test-fixtures';
 
+// jsdom + userEvent forms run 2-5s on a busy machine; the 5s default is too close.
+vi.setConfig({ testTimeout: 20000 });
+
 describe('ConnectorForm', () => {
   it('renders a field per connector schema entry, with secrets as empty password inputs', () => {
     render(<ConnectorForm connector={exchangeConnector} value={{}} secretsSet={['clientSecret']} />);

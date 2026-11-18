@@ -86,6 +86,19 @@ describe('connectorCache', () => {
     expect(buildMailSession(user).connector!.policy.timeoutMs).toBe(5000);
   });
 
+  it('records as explicit only the policy values an administrator stored', async () => {
+    const prisma = fakePrisma([
+      row({ id: 'plain' }),
+      row({ id: 'tuned', config: { host: 'h', timeoutMs: 5000, tlsRejectUnauthorized: false } }),
+      row({ id: 'viaPolicy', policy: { timeoutMs: 8000 } }),
+    ]);
+    connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
+    await connectorCache.refresh();
+    expect(connectorCache.get('plain')!.explicit).toEqual({});
+    expect(connectorCache.get('tuned')!.explicit).toEqual({ timeoutMs: 5000, tlsRejectUnauthorized: false });
+    expect(connectorCache.get('viaPolicy')!.explicit).toEqual({ timeoutMs: 8000 });
+  });
+
   it('merges capability overrides one-directionally', async () => {
     const prisma = fakePrisma([row({ capabilityOverrides: { freeBusy: false } })]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });

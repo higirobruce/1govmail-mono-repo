@@ -13,6 +13,7 @@ import {
   MailProvider,
   SendMessagePayload, DraftPayload, CalendarEventPayload, ModifyCalendarEventPayload,
 } from '../provider/mail-provider.interface';
+import type { ResolvedConnector } from '../provider/connector/connector.types';
 import { CapabilityNotSupportedError } from '../provider/capability.error';
 import { EwsCrypto } from './ews-crypto';
 import {
@@ -230,10 +231,10 @@ export class EwsService implements MailProvider {
     host: string,
     email: string,
     password: string,
-    opts?: { ntlmDomain?: string },
+    opts?: { ntlmDomain?: string; connector?: ResolvedConnector },
   ): Promise<ProviderAuthResult> {
     const username = deriveNtlmUsername(email, opts?.ntlmDomain);
-    const session: MailSession = { host, email, credentials: { username, password } };
+    const session: MailSession = { host, email, credentials: { username, password }, connector: opts?.connector };
 
     // GetFolder(inbox) is the cheap, side-effect-free probe that proves the
     // NTLM credentials work. Bad credentials surface as HTTP 401 → Unauthorized.

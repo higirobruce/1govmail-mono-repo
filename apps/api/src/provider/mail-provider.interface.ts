@@ -1,3 +1,4 @@
+import type { ResolvedConnector } from './connector/connector.types';
 import { MailSession } from './mail-session';
 import {
   ProviderFolder, ProviderMessage, ProviderMessagePage, ProviderContact,
@@ -39,7 +40,8 @@ export interface MailProvider {
 
   // auth
   authenticate(
-    host: string, email: string, password: string, opts?: { ntlmDomain?: string },
+    host: string, email: string, password: string,
+    opts?: { ntlmDomain?: string; connector?: ResolvedConnector },
   ): Promise<ProviderAuthResult>;
   /**
    * Second leg of a two-factor login. Task 9 adjustment: Task 5 declared the

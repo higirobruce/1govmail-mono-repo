@@ -171,7 +171,16 @@ export class ConnectorCacheStore {
         row.provider,
         asRecord(row.capabilityOverrides) as Partial<MailProviderCapabilities>,
       );
-      return { key: row.provider, config, policy: this.policyFor(asRecord(row.policy), config), capabilities };
+      const stored = asRecord(row.policy);
+      const storedConfig = asRecord(row.config);
+      const explicit: NonNullable<ResolvedConnector['explicit']> = {};
+      const t = stored.timeoutMs ?? storedConfig.timeoutMs;
+      if (typeof t === 'number' && Number.isFinite(t) && t > 0) explicit.timeoutMs = t;
+      const tls = stored.tlsRejectUnauthorized ?? storedConfig.tlsRejectUnauthorized;
+      if (typeof tls === 'boolean') explicit.tlsRejectUnauthorized = tls;
+      return {
+        key: row.provider, config, policy: this.policyFor(stored, config), capabilities, explicit,
+      };
     } catch {
       return undefined;
     }

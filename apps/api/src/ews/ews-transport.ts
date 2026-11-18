@@ -20,9 +20,11 @@ import { parseEws } from './ews-parse';
  *      are ever logged; the request body, the Authorization header (NTLM
  *      type-1/type-3 tokens) and the password are never logged, and
  *      `handleEwsError` summarises network errors rather than echoing them.
- *   2. TLS is verified, always. `rejectUnauthorized` is left at its secure
- *      default; `MAIL_CA_BUNDLE` may add a private CA but can never disable
- *      verification. (Zimbra's transport disables it for the lab; EWS does not.)
+ *   2. TLS is verified by default. `rejectUnauthorized` stays at its secure
+ *      default; `MAIL_CA_BUNDLE` may add a private CA. Verification is turned
+ *      off ONLY when an administrator explicitly stored
+ *      `tlsRejectUnauthorized: false` for that institution (a lab server) —
+ *      the same switch the connection test honours.
  */
 
 /** The subset of httpntlm's option bag we use. `username` is the *bare* user
@@ -57,6 +59,7 @@ const httpntlm = require('httpntlm') as { post: NtlmPoster };
 
 const CONTENT_TYPE = 'text/xml; charset=utf-8';
 const DEFAULT_EWS_PATH = '/EWS/Exchange.asmx';
+const INSECURE_SUFFIX = '#insecure-tls';
 
 /** Split a stored `DOMAIN\user` credential into the pieces httpntlm wants.
  *  No backslash → empty domain and the value passed through untouched. */
@@ -278,11 +281,12 @@ export class EwsTransport {
     return new https.Agent({ keepAlive: true, ...(ca ? { ca } : {}), ...extra });
   }
 
-  private agentFor(email: string): https.Agent {
-    let agent = this.agents.get(email);
+  private agentFor(email: string, insecure = false): https.Agent {
+    const key = insecure ? `${email}${INSECURE_SUFFIX}` : email;
+    let agent = this.agents.get(key);
     if (!agent) {
-      agent = this.newAgent();
-      this.agents.set(email, agent);
+      agent = this.newAgent(insecure ? { rejectUnauthorized: false } : {});
+      this.agents.set(key, agent);
     }
     return agent;
   }
@@ -293,16 +297,18 @@ export class EwsTransport {
    * socket; a pooled agent would spread them over several and Exchange would
    * answer 401. The caller destroys it when the call ends.
    */
-  private newIsolatedAgent(): https.Agent {
-    return this.newAgent({ maxSockets: 1 });
+  private newIsolatedAgent(insecure = false): https.Agent {
+    return this.newAgent({ maxSockets: 1, ...(insecure ? { rejectUnauthorized: false } : {}) });
   }
 
   /** Drop the cached agent for a session (logout) — sockets and all. */
   evict(email: string): void {
-    const agent = this.agents.get(email);
-    if (agent) {
-      agent.destroy();
-      this.agents.delete(email);
+    for (const key of [email, `${email}${INSECURE_SUFFIX}`]) {
+      const agent = this.agents.get(key);
+      if (agent) {
+        agent.destroy();
+        this.agents.delete(key);
+      }
     }
   }
 
@@ -315,6 +321,7 @@ export class EwsTransport {
    */
   private retireAgent(email: string): void {
     this.agents.delete(email);
+    this.agents.delete(`${email}${INSECURE_SUFFIX}`);
   }
 
   /** A single NTLM POST over the given agent, wrapped as a promise. Callers own
@@ -327,8 +334,17 @@ export class EwsTransport {
     domain: string,
     bodyXml: string,
     agent: https.Agent,
+    timeoutMs?: number,
   ): Promise<NtlmResponse> {
     return new Promise<NtlmResponse>((resolve, reject) => {
+      // No timer unless an administrator stored a timeout: today's calls are unbounded.
+      const timer = timeoutMs
+        ? setTimeout(() => reject(Object.assign(new Error('EWS request timed out'), { code: 'ETIMEDOUT' })), timeoutMs)
+        : undefined;
+      const settle = <T>(fn: (v: T) => void) => (v: T) => {
+        if (timer) clearTimeout(timer);
+        fn(v);
+      };
       this.post(
         {
           url,
@@ -340,7 +356,8 @@ export class EwsTransport {
           headers: { 'Content-Type': CONTENT_TYPE },
           agent,
         },
-        (err, response) => (err ? reject(err) : resolve(response as NtlmResponse)),
+        (err, response) =>
+          err ? settle(reject)(err) : settle(resolve)(response as NtlmResponse),
       );
     });
   }
@@ -367,13 +384,15 @@ export class EwsTransport {
     const { domain, username } = splitNtlmUsername(session.credentials.username);
     const password = session.credentials.password;
     const isolated = opts?.isolatedConnection === true;
+    const insecure = session.connector?.explicit?.tlsRejectUnauthorized === false;
+    const timeoutMs = session.connector?.explicit?.timeoutMs;
     const privateAgents: https.Agent[] = [];
 
     /** The connection this attempt rides: a private one when the caller is
      *  running siblings in parallel, else the session's pooled keep-alive. */
     const nextAgent = (): https.Agent => {
-      if (!isolated) return this.agentFor(session.email);
-      const agent = this.newIsolatedAgent();
+      if (!isolated) return this.agentFor(session.email, insecure);
+      const agent = this.newIsolatedAgent(insecure);
       privateAgents.push(agent);
       return agent;
     };
@@ -381,7 +400,7 @@ export class EwsTransport {
     try {
       let res: NtlmResponse;
       try {
-        res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent());
+        res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs);
       } catch (err) {
         // Redacted: only a summarised transport error, never url/creds/body.
         this.logger.debug(`EWS POST ${url} → transport error`);
@@ -398,7 +417,7 @@ export class EwsTransport {
         // sockets may be carrying sibling requests.
         if (!isolated) this.retireAgent(session.email);
         try {
-          res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent());
+          res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs);
         } catch (err) {
           this.logger.debug(`EWS POST ${url} → transport error`);
           handleEwsError(0, undefined, err);

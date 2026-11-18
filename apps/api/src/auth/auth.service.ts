@@ -1,3 +1,4 @@
+import { connectorCache } from '../provider/connector/connector.cache';
 import { Injectable, UnauthorizedException, NotFoundException, BadRequestException, Logger } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -91,6 +92,9 @@ export class AuthService {
       // credential blob, and createSession stores it unchanged.
       zimbraResult = await provider.authenticate(zimbraHost, email, password, {
         ntlmDomain: inst.ewsDomain ?? undefined,
+        // Same timeout/TLS the connection test used. Absent until the cache
+        // has the institution; the transport then keeps its own defaults.
+        connector: connectorCache.get(inst.id),
       });
     } catch (err) {
       await this.audit.record('LOGIN_FAILURE', {

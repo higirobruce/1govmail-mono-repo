@@ -32,6 +32,14 @@ export interface ResolvedConnector {
   config: Record<string, unknown>;
   policy: { timeoutMs: number; retries: number; tlsRejectUnauthorized: boolean };
   capabilities: MailProviderCapabilities;
+  /**
+   * Only the policy values an administrator actually stored (in `policy` or
+   * `config`). Transports apply THESE, not `policy`: an institution nobody has
+   * configured keeps each transport's historical behaviour (e.g. Zimbra's 15 s
+   * client timeout), so shipping this feature changes nothing until an
+   * administrator saves a value.
+   */
+  explicit?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean };
 }
 
 /**

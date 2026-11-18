@@ -34,6 +34,17 @@ async function runTest(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe('NewInstitutionPage', () => {
+  it('clears the probe password once the test call returns', async () => {
+    const user = userEvent.setup();
+    api.connectors.list.mockResolvedValue([zimbraConnector, exchangeConnector]);
+    api.institutions.test.mockResolvedValue({ ok: true, latencyMs: 1, message: 'Signed in' });
+    render(<NewInstitutionPage />);
+    await pickExchangeAndFill(user);
+    await runTest(user);
+    await screen.findByText(/signed in/i);
+    expect(screen.getByLabelText(/test password/i)).toHaveValue('');
+  });
+
   beforeEach(() => {
     push.mockClear();
     replace.mockClear();

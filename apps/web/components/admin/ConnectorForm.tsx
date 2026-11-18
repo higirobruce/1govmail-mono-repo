@@ -55,7 +55,10 @@ export function ConnectorForm({
 
   const renderControl = (f: ConnectorField, id: string, invalid: boolean) => {
     const current = value[f.key] ?? f.default;
-    switch (f.type) {
+    // A secret field is a password input whatever its declared type: its value
+    // must travel through `secrets`, never `config`.
+    const kind = f.secret ? 'password' : f.type;
+    switch (kind) {
       case 'boolean':
         return (
           <Switch id={id} ariaLabel={f.label} checked={Boolean(current)} disabled={disabled}

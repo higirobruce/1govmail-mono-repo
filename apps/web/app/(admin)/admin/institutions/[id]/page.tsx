@@ -27,6 +27,7 @@ export default function InstitutionDetailPage() {
       const [inst, conns] = await Promise.all([adminApi.institutions.get(id), adminApi.connectors.list()]);
       setInstitution(inst);
       setConnectors(conns);
+      setError(null);
     } catch (e: any) {
       setError(e.message ?? 'Could not load this institution');
     }
@@ -48,6 +49,7 @@ export default function InstitutionDetailPage() {
     try {
       const r = await adminApi.institutions.setEnabled(institution.id, enabled);
       setInstitution({ ...institution, enabled: r.enabled });
+      setError(null);
       setNotice(enabled ? 'Institution enabled.'
         : `Institution disabled. ${r.revokedSessions} session${r.revokedSessions === 1 ? '' : 's'} signed out.`);
     } catch (e: any) {
@@ -59,11 +61,9 @@ export default function InstitutionDetailPage() {
     const n = institution.activeSessions;
     confirm({
       title: `Disable ${institution.label}?`,
-      description: (n !== undefined
-        ? `${n} ${n === 1 ? 'person is' : 'people are'} signed in right now. `
-        : 'Everyone currently signed in at this institution ')
-        + (n !== undefined ? 'Disabling signs them all out and ' : 'will be signed out, and ')
-        + 'no one at this institution can sign in until it is enabled again.',
+      description:
+        `${n} ${n === 1 ? 'person is' : 'people are'} signed in right now. `
+        + 'Disabling signs them all out, and no one at this institution can sign in until it is enabled again.',
       confirmLabel: 'Disable',
       destructive: true,
       onConfirm: () => void setEnabled(false),
@@ -97,6 +97,7 @@ export default function InstitutionDetailPage() {
         onSaved={(saved) => {
           setInstitution({ ...institution, ...saved });
           setRevision((r) => r + 1);
+          setError(null);
           setNotice('Saved.');
         }}
       />

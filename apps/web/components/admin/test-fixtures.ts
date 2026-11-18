@@ -47,6 +47,7 @@ export const minaffetDetail: InstitutionDetail = {
   emailDomain: 'minaffet.gov.rw',
   enabled: true,
   position: 1,
+  activeSessions: 47,
   lastHealthOk: true,
   lastHealthAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
   config: { host: 'webmail.minaffet.gov.rw', ntlmDomain: 'MINAFFET', version: '2016', timeoutSec: 30 },
@@ -55,5 +56,4 @@ export const minaffetDetail: InstitutionDetail = {
   secretsSet: ['clientSecret'],
   createdByAdminId: 'a1',
   updatedByAdminId: 'a1',
-  activeSessions: 47,
 };

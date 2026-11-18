@@ -13,7 +13,7 @@ import { Button } from '@/components/ui/button';
  * state and are handed to `onTest`; they are never stored.
  */
 export function ConnectionTestPanel({ onTest, result, stale, busy, hint }: {
-  onTest: (probe: { email: string; password: string }) => void;
+  onTest: (probe: { email: string; password: string }) => void | Promise<void>;
   result: HealthResult | null;
   /** The settings changed after `result` was produced. */
   stale: boolean;
@@ -46,7 +46,9 @@ export function ConnectionTestPanel({ onTest, result, stale, busy, hint }: {
       </div>
       <div className="flex items-center gap-3">
         <Button type="button" variant="outline" size="sm" disabled={busy || !email || !password}
-          onClick={() => onTest({ email, password })}>
+          onClick={async () => {
+            try { await onTest({ email, password }); } finally { setPassword(''); }
+          }}>
           {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
           Test connection
         </Button>

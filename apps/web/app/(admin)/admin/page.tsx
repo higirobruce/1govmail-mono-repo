@@ -37,6 +37,7 @@ export default function AdminHomePage() {
       }
     >
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {!institutions && !error && <p className="text-sm text-muted-foreground">Loading institutions…</p>}
       {institutions && institutions.length === 0 && (
         <p className="text-sm text-muted-foreground">No institutions yet. Add the first mail server.</p>
       )}

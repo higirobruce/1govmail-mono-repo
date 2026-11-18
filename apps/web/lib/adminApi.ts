@@ -68,6 +68,8 @@ export interface InstitutionSummary {
   emailDomain: string | null;
   enabled: boolean;
   position: number;
+  /** Current unexpired sessions for users at this institution. */
+  activeSessions: number;
   lastHealthOk: boolean | null;
   lastHealthAt: string | null;
 }
@@ -80,8 +82,6 @@ export interface InstitutionDetail extends InstitutionSummary {
   secretsSet: string[];
   createdByAdminId: string | null;
   updatedByAdminId: string | null;
-  /** Not yet returned by the API: how many people are signed in right now. */
-  activeSessions?: number;
 }
 
 export interface HealthResult {

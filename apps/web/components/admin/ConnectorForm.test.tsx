@@ -83,6 +83,24 @@ describe('ConnectorForm', () => {
   });
 });
 
+describe('ConnectorForm secret routing', () => {
+  it('treats secret:true as a password input even when declared type text', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const onSecretsChange = vi.fn();
+    const oauth = { ...zimbraConnector, key: 'oauth', fields: [
+      { key: 'refreshToken', label: 'Refresh token', type: 'text' as const, required: false, secret: true },
+    ] };
+    render(<ConnectorForm connector={oauth} value={{}} onChange={onChange} secretsSet={[]}
+      secrets={{}} onSecretsChange={onSecretsChange} />);
+    const input = screen.getByLabelText('Refresh token');
+    expect(input).toHaveAttribute('type', 'password');
+    await user.type(input, 'k');
+    expect(onSecretsChange).toHaveBeenCalledWith({ refreshToken: 'k' });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
 describe('ConnectorPicker', () => {
   it('greys out an unavailable connector and states the reason', () => {
     render(<ConnectorPicker connectors={[unavailableExchange]} value="" onChange={() => {}} />);

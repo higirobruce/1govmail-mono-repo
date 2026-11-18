@@ -39,7 +39,7 @@ describe('admin home (institution list)', () => {
   it('lists institutions with connector, status and a dated health line', async () => {
     (adminApi.institutions.list as any).mockResolvedValue([
       { ...minaffetDetail },
-      { id: 'risa', label: 'RISA', provider: 'zimbra', emailDomain: 'risa.gov.rw', enabled: false, position: 0,
+      { id: 'risa', label: 'RISA', provider: 'zimbra', emailDomain: 'risa.gov.rw', enabled: false, position: 0, activeSessions: 0,
         lastHealthOk: null, lastHealthAt: null },
     ]);
     render(<AdminHomePage />);
@@ -51,6 +51,12 @@ describe('admin home (institution list)', () => {
     expect(screen.getByText('Disabled')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /minaffet/i })).toHaveAttribute('href', '/admin/institutions/minaffet');
     expect(screen.getByRole('link', { name: /add institution/i })).toHaveAttribute('href', '/admin/institutions/new');
+  });
+
+  it('shows a loading state until the list arrives', async () => {
+    (adminApi.institutions.list as any).mockReturnValue(new Promise(() => {}));
+    render(<AdminHomePage />);
+    expect(await screen.findByText(/loading institutions/i)).toBeInTheDocument();
   });
 
   it('shows the server message when the list cannot load', async () => {

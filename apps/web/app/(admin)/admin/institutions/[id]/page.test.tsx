@@ -69,6 +69,19 @@ describe('InstitutionDetailPage', () => {
     await waitFor(() => expect(api.institutions.setEnabled).toHaveBeenCalledWith('minaffet', false));
   });
 
+  it('clears a stale error banner once a later action succeeds', async () => {
+    const user = userEvent.setup();
+    api.institutions.setEnabled.mockRejectedValueOnce(new Error('Boom')).mockResolvedValueOnce({ enabled: false, revokedSessions: 3 });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: /disable institution/i }));
+    await user.click(await screen.findByRole('button', { name: /^disable$/i }));
+    expect(await screen.findByText('Boom')).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /disable institution/i }));
+    await user.click(await screen.findByRole('button', { name: /^disable$/i }));
+    await waitFor(() => expect(screen.queryByText('Boom')).not.toBeInTheDocument());
+    expect(screen.getByText(/3 sessions signed out/i)).toBeInTheDocument();
+  });
+
   it('offers the save-without-testing override only once settings have changed', async () => {
     const user = userEvent.setup();
     renderPage();

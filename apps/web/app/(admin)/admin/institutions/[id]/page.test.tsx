@@ -49,14 +49,16 @@ describe('InstitutionDetailPage', () => {
     expect(screen.getByLabelText(/NetBIOS/i)).toBeInTheDocument();
   });
 
-  it('shows the recorded check history, or says there is none', async () => {
+  it('shows the recorded check history', async () => {
     api.institutions.healthHistory.mockResolvedValueOnce([
       { id: 'h1', institutionId: 'minaffet', ok: false, latencyMs: 2300, message: 'Login refused',
         checkedAt: '2026-11-18T08:00:00.000Z', checkedByAdminId: null },
     ]);
-    const { unmount } = renderPage();
+    renderPage();
     expect(await screen.findByText('Login refused')).toBeInTheDocument();
-    unmount();
+  });
+
+  it('says there are no checks when the history is empty', async () => {
     renderPage();
     expect(await screen.findByText(/no checks recorded yet/i)).toBeInTheDocument();
   });

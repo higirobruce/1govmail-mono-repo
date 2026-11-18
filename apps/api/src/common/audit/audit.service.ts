@@ -17,10 +17,19 @@ export type AuditAction =
   | 'DOC_SHARE_DISABLED'
   | 'DOC_INVITE_ADDED'
   | 'DOC_INVITE_REMOVED'
-  | 'DOC_DELETED';
+  | 'DOC_DELETED'
+  | 'INSTITUTION_CREATED'
+  | 'INSTITUTION_UPDATED'
+  | 'INSTITUTION_ENABLED'
+  | 'INSTITUTION_DISABLED'
+  | 'INSTITUTION_TESTED'
+  | 'ADMIN_LOGIN_SUCCESS'
+  | 'ADMIN_LOGIN_FAILURE'
+  | 'ADMIN_LOGOUT';
 
 export interface AuditContext {
   userId?: string | null;
+  adminUserId?: string | null;
   email?: string | null;
   ip?: string | null;
   userAgent?: string | null;
@@ -43,6 +52,7 @@ export class AuditService {
         data: {
           action,
           userId: ctx.userId ?? null,
+          adminUserId: ctx.adminUserId ?? null,
           email: ctx.email ?? null,
           ip: ctx.ip ?? null,
           userAgent: ctx.userAgent ?? null,

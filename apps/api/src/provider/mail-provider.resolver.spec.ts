@@ -48,11 +48,14 @@ describe('MailProviderResolver', () => {
 
   it('refuses ews, naming MAIL_CRED_KEY, when the key is absent', () => {
     delete process.env.MAIL_CRED_KEY;
-    expect(() => resolver.forUser({ provider: 'ews' } as any)).toThrow(/MAIL_CRED_KEY/);
-    process.env.MAIL_CRED_KEY = 'test-key-resolver-spec';
+    try {
+      expect(() => resolver.forUser({ provider: 'ews' } as any)).toThrow(/MAIL_CRED_KEY/);
+    } finally {
+      process.env.MAIL_CRED_KEY = 'test-key-resolver-spec';
+    }
   });
 
-  it('returns the EwsService for ews users unconditionally (Institution table is the gate)', () => {
+  it('returns the EwsService for ews users whenever MAIL_CRED_KEY is set (no other env gate)', () => {
     expect(resolver.forUser({ provider: 'zimbra' } as any)).toBe(zimbraService);
     expect(resolver.forUser({ provider: 'ews' } as any)).toBe(ewsService);
   });

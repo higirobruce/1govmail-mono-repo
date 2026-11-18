@@ -1,3 +1,4 @@
+import { deriveNtlmUsername } from './ews-login';
 import ms from 'ms';
 import { Readable } from 'stream';
 import { BadGatewayException, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
@@ -179,24 +180,6 @@ export class EwsService implements MailProvider {
   // ── auth ────────────────────────────────────────────────────────────────
 
   /**
-   * Derive the NTLM login name.
-   *  - a value already shaped like `DOMAIN\user` is passed through untouched
-   *    (a user typed it deliberately);
-   *  - otherwise, when an `ntlmDomain` is supplied, prepend it to the email's
-   *    local part → `DOMAIN\localpart`;
-   *  - with neither, use the email verbatim (some Exchange deployments accept
-   *    UPN-style `user@domain` for NTLM).
-   */
-  private deriveNtlmUsername(input: string, ntlmDomain?: string): string {
-    if (input.includes('\\')) return input;
-    if (ntlmDomain) {
-      const localpart = input.includes('@') ? input.slice(0, input.indexOf('@')) : input;
-      return `${ntlmDomain}\\${localpart}`;
-    }
-    return input;
-  }
-
-  /**
    * Run `body` against the endpoint with a single ErrorServerBusy retry.
    *
    * The throttle arrives in one of two shapes and BOTH must trigger the
@@ -249,7 +232,7 @@ export class EwsService implements MailProvider {
     password: string,
     opts?: { ntlmDomain?: string },
   ): Promise<ProviderAuthResult> {
-    const username = this.deriveNtlmUsername(email, opts?.ntlmDomain);
+    const username = deriveNtlmUsername(email, opts?.ntlmDomain);
     const session: MailSession = { host, email, credentials: { username, password } };
 
     // GetFolder(inbox) is the cheap, side-effect-free probe that proves the

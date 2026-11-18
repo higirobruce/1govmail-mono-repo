@@ -1,6 +1,7 @@
 import * as https from 'https';
 import { BadRequestException } from '@nestjs/common';
 import { EwsService } from '../../../ews/ews.service';
+import { deriveNtlmUsername } from '../../../ews/ews-login';
 import { getFolderEnvelope } from '../../../ews/ews-envelopes';
 import { NtlmPoster, inspectEwsXml, splitNtlmUsername } from '../../../ews/ews-transport';
 import { MailProvider } from '../../mail-provider.interface';
@@ -90,9 +91,7 @@ export class EwsConnector implements ConnectorDefinition {
     const done = (ok: boolean, message: string): HealthResult => ({
       ok, latencyMs: Date.now() - started, message,
     });
-    const login = probe.email.includes('\\')
-      ? probe.email
-      : `${c.ntlmDomain}\\${probe.email.split('@')[0]}`;
+    const login = deriveNtlmUsername(probe.email, c.ntlmDomain);
     const { domain, username } = splitNtlmUsername(login);
 
     // Throwaway agent, never stored: EwsTransport caches an authenticated

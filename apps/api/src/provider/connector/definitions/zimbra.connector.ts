@@ -1,5 +1,6 @@
 import * as https from 'https';
 import axios from 'axios';
+import { buildZimbraAuthRequest, zimbraAuthSucceeded } from '../../../zimbra/zimbra-auth-request';
 import { ZimbraService } from '../../../zimbra/zimbra.service';
 import { MailProvider } from '../../mail-provider.interface';
 import { MailProviderCapabilities } from '../../provider-types';
@@ -82,19 +83,10 @@ export class ZimbraConnector implements ConnectorDefinition {
     try {
       const res = await this.post(
         `${baseUrl(c.host)}/service/soap`,
-        {
-          Header: { context: { _jsns: 'urn:zimbra', userAgent: { name: 'ZimbraClient' } } },
-          Body: {
-            AuthRequest: {
-              _jsns: 'urn:zimbraAccount',
-              account: { by: 'name', _content: probe.email },
-              password: { _content: probe.password },
-            },
-          },
-        },
+        buildZimbraAuthRequest(probe.email, probe.password),
         { httpsAgent, timeoutMs: c.timeoutMs },
       );
-      if (res.status >= 200 && res.status < 300 && res.data?.Body?.AuthResponse) {
+      if (res.status >= 200 && res.status < 300 && zimbraAuthSucceeded(res.data)) {
         return done(true, 'Connected and signed in to Zimbra.');
       }
       return done(false, this.statusMessage(c.host, res.status, res.data));

@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import axios, { AxiosInstance } from 'axios';
+import { buildZimbraAuthRequest } from './zimbra-auth-request';
 import { MailSession } from '../provider/mail-session';
 import {
   ProviderAuthResult,
@@ -236,18 +237,7 @@ export class ZimbraService implements MailProvider {
   ): Promise<ProviderAuthResult> {
     const client = this.buildClient(host);
     try {
-      const response = await client.post('/service/soap', {
-        Body: {
-          AuthRequest: {
-            _jsns: 'urn:zimbraAccount',
-            account: { by: 'name', _content: email },
-            password: { _content: password },
-          },
-        },
-        Header: {
-          context: { _jsns: 'urn:zimbra', userAgent: { name: 'ZimbraClient' } },
-        },
-      });
+      const response = await client.post('/service/soap', buildZimbraAuthRequest(email, password));
 
       const authResponse = response.data?.Body?.AuthResponse;
       if (!authResponse) throw new UnauthorizedException('Invalid credentials');

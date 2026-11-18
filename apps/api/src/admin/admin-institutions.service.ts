@@ -241,12 +241,15 @@ export class AdminInstitutionsService {
     if (enabled) {
       await this.prisma.institution.update({ where: { id }, data: { enabled: true, updatedByAdminId: admin.id } });
     } else {
-      const [revoked] = await this.prisma.$transaction([
+      // Count the live sessions first (same population activeSessions reports),
+      // then delete every row: expired ones are cleanup, not revocations.
+      const [live] = await this.prisma.$transaction([
+        this.prisma.session.count({ where: { expiresAt: { gt: new Date() }, user: { institutionId: id } } }),
         this.prisma.session.deleteMany({ where: { user: { institutionId: id } } }),
         this.prisma.user.updateMany({ where: { institutionId: id }, data: { authToken: null, csrfToken: null } }),
         this.prisma.institution.update({ where: { id }, data: { enabled: false, updatedByAdminId: admin.id } }),
       ]);
-      revokedSessions = revoked.count;
+      revokedSessions = live;
     }
     connectorCache.invalidate(id);
     await this.record(enabled ? 'INSTITUTION_ENABLED' : 'INSTITUTION_DISABLED', admin, id,

@@ -335,8 +335,8 @@ describe('setEnabled', () => {
       { id: 'u3', institutionId: 'gmailish', authToken: 't', csrfToken: 'c' },
     );
     m.prisma.sessions.push(
-      { id: 's1', userId: 'u1' }, { id: 's2', userId: 'u2' },
-      { id: 's3', userId: 'u3' }, { id: 's4', userId: 'u3' }, { id: 's5', userId: 'u3' },
+      { id: 's1', userId: 'u1', expiresAt: new Date(Date.now() + 3600_000) }, { id: 's2', userId: 'u2', expiresAt: new Date(Date.now() + 3600_000) },
+      { id: 's3', userId: 'u3', expiresAt: new Date(Date.now() + 3600_000) }, { id: 's4', userId: 'u3', expiresAt: new Date(Date.now() + 3600_000) }, { id: 's5', userId: 'u3', expiresAt: new Date(Date.now() + 3600_000) },
     );
     return m;
   }
@@ -358,15 +358,15 @@ describe('setEnabled', () => {
     const { service, prisma } = await seeded();
     await service.setEnabled(admin, 'risa', false);
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
-    expect((prisma.$transaction.mock.calls[0][0] as any[]).length).toBe(3);
+    expect((prisma.$transaction.mock.calls[0][0] as any[]).length).toBe(4);
   });
 
   it('enabling revokes nothing and is audited', async () => {
     const { service, audit, prisma } = await seeded();
     await service.setEnabled(admin, 'risa', false);
-    prisma.sessions.push({ id: 's9', userId: 'u1' });
+    prisma.sessions.push({ id: 's9', userId: 'u1', expiresAt: new Date(Date.now() + 3600_000) });
     expect(await service.setEnabled(admin, 'risa', true)).toEqual({ enabled: true, revokedSessions: 0 });
-    expect(prisma.sessions).toContainEqual({ id: 's9', userId: 'u1' });
+    expect(prisma.sessions.map((x: any) => x.id)).toContain('s9');
     expect(audit.record).toHaveBeenCalledWith('INSTITUTION_DISABLED', expect.objectContaining({ resourceId: 'risa', metadata: { revokedSessions: 2 } }));
     expect(audit.record).toHaveBeenCalledWith('INSTITUTION_ENABLED', expect.objectContaining({ resourceId: 'risa' }));
   });
@@ -421,12 +421,31 @@ describe('activeSessions on the read paths', () => {
     expect((await service.findOne('stale')).activeSessions).toBe(0);
   });
 
-  it('create and update responses carry it too, and disabling still reports revokedSessions', async () => {
+  it('create and update responses carry it too', async () => {
     const { service } = await seeded();
     expect((await service.update(admin, 'risa', { label: 'RISA HQ' })).activeSessions).toBe(2);
-    // Disabling deletes every session row, including the already-expired one, so it reports 3 where the live count was 2.
-    expect(await service.setEnabled(admin, 'risa', false)).toEqual({ enabled: false, revokedSessions: 3 });
+    expect(await service.setEnabled(admin, 'risa', false)).toEqual({ enabled: false, revokedSessions: 2 });
     expect((await service.findOne('risa')).activeSessions).toBe(0);
+  });
+});
+
+describe('warning count and revoked count agree', () => {
+  it('revokedSessions equals the activeSessions warned with (live only), while expired rows are still deleted', async () => {
+    const { service, prisma, risa } = make();
+    await service.create(admin, risa);
+    prisma.users.push({ id: 'u1', institutionId: 'risa' }, { id: 'u2', institutionId: 'risa' });
+    const future = new Date(Date.now() + 3600_000);
+    const past = new Date(Date.now() - 3600_000);
+    prisma.sessions.push(
+      { id: 's1', userId: 'u1', expiresAt: future }, { id: 's2', userId: 'u2', expiresAt: future },
+      { id: 's3', userId: 'u1', expiresAt: past }, { id: 's4', userId: 'u2', expiresAt: past },
+      { id: 's5', userId: 'u2', expiresAt: past },
+    );
+    const warned = (await service.findOne('risa')).activeSessions;
+    const { revokedSessions } = await service.setEnabled(admin, 'risa', false);
+    expect(warned).toBe(2);
+    expect(revokedSessions).toBe(2);
+    expect(prisma.sessions).toHaveLength(0); // the three expired rows are cleaned up too
   });
 });
 

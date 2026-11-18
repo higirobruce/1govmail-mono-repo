@@ -335,11 +335,17 @@ export class EwsTransport {
     bodyXml: string,
     agent: https.Agent,
     timeoutMs?: number,
+    onTimeout?: () => void,
   ): Promise<NtlmResponse> {
     return new Promise<NtlmResponse>((resolve, reject) => {
       // No timer unless an administrator stored a timeout: today's calls are unbounded.
       const timer = timeoutMs
-        ? setTimeout(() => reject(Object.assign(new Error('EWS request timed out'), { code: 'ETIMEDOUT' })), timeoutMs)
+        ? setTimeout(() => {
+            // The hung POST cannot be aborted through httpntlm; retire its pooled
+            // agent so nothing new rides that connection.
+            onTimeout?.();
+            reject(Object.assign(new Error('EWS request timed out'), { code: 'ETIMEDOUT' }));
+          }, timeoutMs)
         : undefined;
       const settle = <T>(fn: (v: T) => void) => (v: T) => {
         if (timer) clearTimeout(timer);
@@ -386,6 +392,9 @@ export class EwsTransport {
     const isolated = opts?.isolatedConnection === true;
     const insecure = session.connector?.explicit?.tlsRejectUnauthorized === false;
     const timeoutMs = session.connector?.explicit?.timeoutMs;
+    const onTimeout = () => {
+      if (!isolated) this.retireAgent(session.email);
+    };
     const privateAgents: https.Agent[] = [];
 
     /** The connection this attempt rides: a private one when the caller is
@@ -400,7 +409,7 @@ export class EwsTransport {
     try {
       let res: NtlmResponse;
       try {
-        res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs);
+        res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs, onTimeout);
       } catch (err) {
         // Redacted: only a summarised transport error, never url/creds/body.
         this.logger.debug(`EWS POST ${url} → transport error`);
@@ -417,7 +426,7 @@ export class EwsTransport {
         // sockets may be carrying sibling requests.
         if (!isolated) this.retireAgent(session.email);
         try {
-          res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs);
+          res = await this.postOnce(url, username, password, domain, bodyXml, nextAgent(), timeoutMs, onTimeout);
         } catch (err) {
           this.logger.debug(`EWS POST ${url} → transport error`);
           handleEwsError(0, undefined, err);

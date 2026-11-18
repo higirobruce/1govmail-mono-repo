@@ -6,7 +6,6 @@ import { ResolvedConnector } from '../provider/connector/connector.types';
 const caps = new ZimbraService().capabilities;
 const connector = (explicit?: ResolvedConnector['explicit']): ResolvedConnector => ({
   key: 'zimbra', config: {}, capabilities: caps, explicit,
-  policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
 });
 const session = (c?: ResolvedConnector) => ({ host: 'mail.risa.gov.rw', email: 'a@risa.gov.rw', authToken: 't', connector: c });
 

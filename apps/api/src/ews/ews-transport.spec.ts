@@ -103,7 +103,6 @@ describe('EwsTransport.call', () => {
     const t = new EwsTransport(post);
     const connector = (config: Record<string, unknown>) => ({
       key: 'ews', config,
-      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
       capabilities: {} as any,
     });
     await t.call(session({ connector: connector({ ewsPath: '/custom/ews.asmx' }) }), '<body/>');
@@ -117,7 +116,6 @@ describe('EwsTransport.call', () => {
   describe('connector policy', () => {
     const conn = (explicit?: { timeoutMs?: number; tlsRejectUnauthorized?: boolean }) => ({
       key: 'ews', config: {}, capabilities: {} as any, explicit,
-      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
     });
 
     it('defaults: verified TLS agent and no timeout, exactly as before', async () => {
@@ -142,6 +140,21 @@ describe('EwsTransport.call', () => {
       await expect(
         new EwsTransport(hang as any).call(session({ connector: conn({ timeoutMs: 20 }) }), '<body/>'),
       ).rejects.toThrow(BadGatewayException);
+    });
+
+    it('retires the pooled agent when a call times out, so nothing reuses the hung connection', async () => {
+      const agents: any[] = [];
+      let n = 0;
+      const post = (o: NtlmPostOptions, cb: any) => {
+        agents.push(o.agent);
+        if (n++ === 0) return; // first call hangs
+        cb(null, { statusCode: 200, body: SUCCESS, headers: {} });
+      };
+      const t = new EwsTransport(post as any);
+      const s = session({ connector: conn({ timeoutMs: 20 }) });
+      await expect(t.call(s, '<body/>')).rejects.toThrow(BadGatewayException);
+      await t.call(s, '<body/>');
+      expect(agents[1]).not.toBe(agents[0]);
     });
 
     it('a configured timeout does not disturb a call that answers in time', async () => {

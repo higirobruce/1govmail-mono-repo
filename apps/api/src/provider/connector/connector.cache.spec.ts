@@ -31,7 +31,7 @@ describe('connectorCache', () => {
   // Review Focus #1: a login must not depend on the admin screen ever having been used.
   it('falls back to connector defaults when the institution is missing or its config is empty', async () => {
     // Unbound cache, null institutionId.
-    expect(buildMailSession({ ...user, institutionId: null }).connector!.policy.timeoutMs).toBe(30000);
+    expect(buildMailSession({ ...user, institutionId: null }).connector!.explicit).toBeUndefined();
 
     // Bound, but the institution is not in the cache at all.
     const prisma = fakePrisma([]);
@@ -39,13 +39,13 @@ describe('connectorCache', () => {
     await connectorCache.refresh();
     const missing = buildMailSession({ ...user, institutionId: 'deleted-row' }).connector!;
     // Zimbra's declared default is its real 15 s client timeout, not the probe's 30 s.
-    expect(missing.policy).toEqual({ timeoutMs: 15000, tlsRejectUnauthorized: true });
+    expect(missing.config.timeoutMs).toBe(15000);
+    expect(missing.explicit).toBeUndefined();
     expect(missing.capabilities.freeBusy).toBe(true);
 
     // An entry with an empty config.
     connectorCache.set('risa', {
       key: 'zimbra', config: {}, capabilities: missing.capabilities,
-      policy: { timeoutMs: 30000, tlsRejectUnauthorized: true },
     });
     expect(() => buildMailSession(user)).not.toThrow();
 
@@ -78,13 +78,14 @@ describe('connectorCache', () => {
     const prisma = fakePrisma([row({ policy: { timeoutMs: 30000 } })]);
     connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
     await connectorCache.refresh();
-    expect(buildMailSession(user).connector!.policy.timeoutMs).toBe(30000);
+    expect(buildMailSession(user).connector!.explicit!.timeoutMs).toBe(30000);
 
     prisma.state.rows = [row({ policy: { timeoutMs: 5000 } })];
     connectorCache.invalidate('risa');
-    expect(connectorCache.get('risa')).toBeUndefined(); // dropped immediately
+    // Stale beats fail-open: the old entry serves until the reload lands.
+    expect(connectorCache.get('risa')!.explicit!.timeoutMs).toBe(30000);
     await connectorCache.refresh();
-    expect(buildMailSession(user).connector!.policy.timeoutMs).toBe(5000);
+    expect(buildMailSession(user).connector!.explicit!.timeoutMs).toBe(5000);
   });
 
   it('records as explicit only the policy values an administrator stored', async () => {
@@ -115,7 +116,7 @@ describe('connectorCache', () => {
     await connectorCache.refresh();
     prisma.institution.findMany.mockRejectedValueOnce(new Error('db down'));
     await expect(connectorCache.refresh()).rejects.toThrow('db down');
-    expect(buildMailSession(user).connector!.policy.timeoutMs).toBe(5000);
+    expect(buildMailSession(user).connector!.explicit!.timeoutMs).toBe(5000);
   });
 
   it('does not let an in-flight refresh resurrect a value invalidated while it read', async () => {
@@ -132,7 +133,61 @@ describe('connectorCache', () => {
     release();
     await inFlight;
     await new Promise((r) => setImmediate(r)); // let the invalidate's own reload land
-    expect(connectorCache.get('risa')!.policy.timeoutMs).toBe(5000);
+    expect(connectorCache.get('risa')!.explicit!.timeoutMs).toBe(5000);
+  });
+
+  describe('stale beats fail-open (capability overrides)', () => {
+    const off = () => buildMailSession(user).connector!.capabilities.freeBusy;
+
+    it('keeps enforcing an override while an invalidated entry reloads', async () => {
+      const prisma = fakePrisma([row({ capabilityOverrides: { freeBusy: false } })]);
+      connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
+      await connectorCache.refresh();
+      let release!: () => void;
+      prisma.institution.findUnique.mockImplementationOnce(
+        () => new Promise((r) => (release = () => r(row({ capabilityOverrides: { freeBusy: false, inviteReply: false } })))),
+      );
+      connectorCache.invalidate('risa');
+      expect(off()).toBe(false); // reload still in flight
+      release();
+      await new Promise((r) => setImmediate(r));
+      expect(buildMailSession(user).connector!.capabilities.inviteReply).toBe(false);
+    });
+
+    it('keeps the override when the reload fails, retrying once', async () => {
+      const prisma = fakePrisma([row({ capabilityOverrides: { freeBusy: false } })]);
+      connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
+      await connectorCache.refresh();
+      const err = jest.spyOn((connectorCache as any).logger, 'error').mockImplementation(() => undefined);
+      prisma.institution.findUnique.mockRejectedValue(new Error('db down'));
+      connectorCache.invalidate('risa');
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(prisma.institution.findUnique).toHaveBeenCalledTimes(2);
+      expect(err).toHaveBeenCalled();
+      expect(off()).toBe(false);
+    });
+
+    it('recovers when the retry succeeds', async () => {
+      const prisma = fakePrisma([row({ capabilityOverrides: { freeBusy: false } })]);
+      connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
+      await connectorCache.refresh();
+      prisma.state.rows = [row({ capabilityOverrides: {} })];
+      prisma.institution.findUnique.mockRejectedValueOnce(new Error('blip'));
+      connectorCache.invalidate('risa');
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      expect(off()).toBe(true);
+    });
+  });
+
+  it('only a real boolean override counts; a stored 0 or "false" never leaves a capability enabled-by-accident', async () => {
+    const prisma = fakePrisma([row({ capabilityOverrides: { freeBusy: 0, galSearch: 'false', inviteReply: false } })]);
+    connectorCache.bind({ prisma: prisma as any, registry: testRegistry(new ZimbraService()) });
+    await connectorCache.refresh();
+    const caps = buildMailSession(user).connector!.capabilities;
+    expect(caps.inviteReply).toBe(false);
+    for (const v of Object.values(caps)) expect(typeof v).toBe('boolean');
   });
 
   it('never serves a disabled institution\'s entry', async () => {

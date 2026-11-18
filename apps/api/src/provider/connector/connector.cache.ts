@@ -10,11 +10,6 @@ import { ResolvedConnector } from './connector.types';
  *  is no cross-process bus, so convergence is by the clock. */
 export const CONNECTOR_CACHE_TTL_MS = 30_000;
 
-const DEFAULT_POLICY: ResolvedConnector['policy'] = {
-  timeoutMs: 30_000,
-  tlsRejectUnauthorized: true,
-};
-
 const ALL_CAPABILITIES_ON: MailProviderCapabilities = {
   signatures: true, identities: true, serverPrefs: true, changePassword: true, twoFactor: true,
   structuredSearch: true, galSearch: true, freeBusy: true, attachmentUpload: true, inviteReply: true,
@@ -22,11 +17,6 @@ const ALL_CAPABILITIES_ON: MailProviderCapabilities = {
 
 const asRecord = (v: unknown): Record<string, unknown> =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-
-const num = (v: unknown, fallback: number): number =>
-  typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback;
-
-const bool = (v: unknown, fallback: boolean): boolean => (typeof v === 'boolean' ? v : fallback);
 
 interface InstitutionRow {
   id: string;
@@ -82,18 +72,24 @@ export class ConnectorCacheStore {
   }
 
   /**
-   * Drop one entry NOW (the saving process must not serve the old value), then
-   * reload it in the background. Until that read lands the institution serves
-   * declared defaults, which is the safe direction for every consumer.
+   * Mark one institution's entry stale and reload it in the background. The OLD
+   * entry keeps serving until the reload replaces it: for capabilities the
+   * alternative (declared defaults, everything on) would re-enable something an
+   * administrator just switched off, so a briefly stale override beats none.
+   * The epoch bump stops any refresh already in flight from writing back a
+   * pre-save read. A failed reload is retried once, then logged at error level;
+   * the next scheduled refresh tries again.
    */
   invalidate(institutionId: string): void {
-    this.map.delete(institutionId);
     this.epochs.set(institutionId, (this.epochs.get(institutionId) ?? 0) + 1);
-    if (this.source) {
-      void this.reload(institutionId).catch((err) =>
-        this.logger.warn(`Reload of "${institutionId}" failed; defaults apply until the next refresh: ${err?.message}`),
+    if (!this.source) return;
+    void this.reload(institutionId)
+      .catch(() => this.reload(institutionId))
+      .catch((err) =>
+        this.logger.error(
+          `Reload of "${institutionId}" failed twice; serving the previous value until the next refresh: ${err?.message}`,
+        ),
       );
-    }
   }
 
   async reload(institutionId: string): Promise<void> {
@@ -103,7 +99,7 @@ export class ConnectorCacheStore {
     if ((this.epochs.get(institutionId) ?? 0) !== epoch) return; // invalidated again mid-read
     const resolved = row && row.enabled ? this.resolveRow(row) : undefined;
     if (resolved) this.map.set(institutionId, resolved);
-    else this.map.delete(institutionId);
+    else this.map.delete(institutionId); // gone or disabled: nothing to enforce
   }
 
   /** Replace the map wholesale from the database. A failed read keeps what we have. */
@@ -139,23 +135,13 @@ export class ConnectorCacheStore {
     } catch {
       // An unavailable connector has no provider to ask; the provider itself governs.
     }
-    return { key: providerKey, config, policy: this.policyFor({}, config), capabilities };
+    return { key: providerKey, config, capabilities };
   }
 
   private fieldDefaults(fields: Array<{ key: string; default?: unknown }>): Record<string, unknown> {
     const out: Record<string, unknown> = {};
     for (const f of fields) if (f.default !== undefined) out[f.key] = f.default;
     return out;
-  }
-
-  private policyFor(policy: Record<string, unknown>, config: Record<string, unknown>) {
-    return {
-      timeoutMs: num(policy.timeoutMs ?? config.timeoutMs, DEFAULT_POLICY.timeoutMs),
-      tlsRejectUnauthorized: bool(
-        policy.tlsRejectUnauthorized ?? config.tlsRejectUnauthorized,
-        DEFAULT_POLICY.tlsRejectUnauthorized,
-      ),
-    };
   }
 
   /** undefined when the row cannot be resolved (unknown or unavailable provider). */
@@ -165,10 +151,17 @@ export class ConnectorCacheStore {
       const def = this.source.registry.get(row.provider);
       if (!def) return undefined;
       const config = { ...this.fieldDefaults(def.fields), ...asRecord(row.config) };
-      const capabilities = this.source.registry.effectiveCapabilities(
-        row.provider,
-        asRecord(row.capabilityOverrides) as Partial<MailProviderCapabilities>,
-      );
+      // Only a real boolean is an override; effectiveCapabilities can then only
+      // narrow. The result is coerced to strict booleans so a stray stored
+      // value (0, "", null) can never leave a capability falsy-but-not-false.
+      const overrides: Partial<MailProviderCapabilities> = {};
+      for (const [k, v] of Object.entries(asRecord(row.capabilityOverrides))) {
+        if (typeof v === 'boolean') (overrides as Record<string, boolean>)[k] = v;
+      }
+      const effective = this.source.registry.effectiveCapabilities(row.provider, overrides);
+      const capabilities = Object.fromEntries(
+        Object.entries(effective).map(([k, v]) => [k, v === true]),
+      ) as unknown as MailProviderCapabilities;
       const stored = asRecord(row.policy);
       const storedConfig = asRecord(row.config);
       const explicit: NonNullable<ResolvedConnector['explicit']> = {};
@@ -176,9 +169,7 @@ export class ConnectorCacheStore {
       if (typeof t === 'number' && Number.isFinite(t) && t > 0) explicit.timeoutMs = t;
       const tls = stored.tlsRejectUnauthorized ?? storedConfig.tlsRejectUnauthorized;
       if (typeof tls === 'boolean') explicit.tlsRejectUnauthorized = tls;
-      return {
-        key: row.provider, config, policy: this.policyFor(stored, config), capabilities, explicit,
-      };
+      return { key: row.provider, config, capabilities, explicit };
     } catch {
       return undefined;
     }
@@ -199,15 +190,23 @@ export class ConnectorCacheRefresher implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     connectorCache.bind({ prisma: this.prisma, registry: this.registry });
-    await this.refresh();
+    // A failed first read leaves NO overrides enforced until the next tick, so
+    // it is an error, not a warning.
+    await this.run(
+      (m) => this.logger.error(`${m} — capability overrides are NOT enforced until a refresh succeeds`),
+    );
   }
 
   @Interval(CONNECTOR_CACHE_TTL_MS)
   async refresh(): Promise<void> {
+    await this.run((m) => this.logger.warn(m));
+  }
+
+  private async run(log: (message: string) => void): Promise<void> {
     try {
       await connectorCache.refresh();
     } catch (err: any) {
-      this.logger.warn(`Connector cache refresh failed; keeping the last values: ${err?.message}`);
+      log(`Connector cache refresh failed; keeping the last values: ${err?.message}`);
     }
   }
 }

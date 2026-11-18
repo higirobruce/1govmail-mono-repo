@@ -69,20 +69,86 @@ model User {
 /// Login-time mapping: institution -> mail backend. Seeded by migration;
 /// host/provider never come from the client.
 model Institution {
-  id        String  @id
-  label     String
-  provider  String
-  host      String
-  ewsDomain String?
+  id          String  @id
+  label       String
+  provider    String
+  host        String
+  ewsDomain   String?
   // Address domain users sign in with (e.g. "risa.gov.rw"), which is NOT the
   // mail host — MINAFFET's host is webmail.minaffet.gov.rw. Login derives the
   // institution from this instead of asking the user to pick one. Nullable so
   // a row added without a mapping is still reachable by explicit id.
   emailDomain String? @unique
-  enabled   Boolean @default(true)
-  position  Int     @default(0)
+  enabled     Boolean @default(true)
+  position    Int     @default(0)
+
+  // Connector administration. `config` is the connector-specific settings
+  // (host etc.), written in lockstep with the legacy host/ewsDomain columns.
+  config              Json      @default("{}")
+  secrets             String?
+  capabilityOverrides Json      @default("{}")
+  policy              Json      @default("{}")
+  lastHealthOk        Boolean?
+  lastHealthAt        DateTime?
+  createdByAdminId    String?
+  updatedByAdminId    String?
+
+  health ConnectorHealth[]
 
   @@map("institutions")
+}
+
+// ─── Platform administration ─────────────────────────────────────────────────
+// Deliberately independent of any mail server: a fresh install has no
+// institutions, so there is no mailbox an admin could sign in with.
+
+model AdminUser {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  passwordHash String
+  displayName  String?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions     AdminSession[]
+  auditLogs    AuditLog[]
+  healthChecks ConnectorHealth[]
+
+  @@map("admin_users")
+}
+
+model AdminSession {
+  id          String   @id @default(cuid())
+  adminUserId String
+  token       String   @unique
+  expiresAt   DateTime
+  createdAt   DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+  ip          String?
+  userAgent   String?
+
+  adminUser AdminUser @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+
+  @@index([adminUserId])
+  @@map("admin_sessions")
+}
+
+model ConnectorHealth {
+  id               String   @id @default(cuid())
+  institutionId    String
+  ok               Boolean
+  latencyMs        Int
+  message          String
+  checkedAt        DateTime @default(now())
+  checkedByAdminId String?
+
+  institution    Institution @relation(fields: [institutionId], references: [id], onDelete: Cascade)
+  checkedByAdmin AdminUser?  @relation(fields: [checkedByAdminId], references: [id], onDelete: SetNull)
+
+  @@index([institutionId, checkedAt])
+  @@map("connector_health")
 }
 
 // ─── Audit log ───────────────────────────────────────────────────────────────
@@ -91,21 +157,24 @@ model Institution {
 // for compliance and incident response.
 
 model AuditLog {
-  id         String   @id @default(cuid())
-  userId     String?
-  email      String?
-  action     String // LOGIN_SUCCESS | LOGIN_FAILURE | LOGIN_2FA_REQUIRED | LOGOUT | DOC_SHARE_ENABLED | DOC_SHARE_DISABLED | DOC_INVITE_ADDED | DOC_INVITE_REMOVED | SIGNATURE_CHANGED | PASSWORD_CHANGED | PREFS_CHANGED
-  resource   String? // e.g. "document", "signature"
-  resourceId String?
-  ip         String?
-  userAgent  String?
-  success    Boolean  @default(true)
-  metadata   Json?
-  createdAt  DateTime @default(now())
+  id          String   @id @default(cuid())
+  userId      String?
+  adminUserId String?
+  email       String?
+  action      String // LOGIN_SUCCESS | LOGIN_FAILURE | LOGIN_2FA_REQUIRED | LOGOUT | DOC_SHARE_ENABLED | DOC_SHARE_DISABLED | DOC_INVITE_ADDED | DOC_INVITE_REMOVED | SIGNATURE_CHANGED | PASSWORD_CHANGED | PREFS_CHANGED
+  resource    String? // e.g. "document", "signature"
+  resourceId  String?
+  ip          String?
+  userAgent   String?
+  success     Boolean  @default(true)
+  metadata    Json?
+  createdAt   DateTime @default(now())
 
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user      User?      @relation(fields: [userId], references: [id], onDelete: SetNull)
+  adminUser AdminUser? @relation(fields: [adminUserId], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
+  @@index([adminUserId, createdAt])
   @@index([action, createdAt])
   @@index([createdAt])
   @@map("audit_logs")

@@ -23,6 +23,7 @@ import AdvancedSearchPanel from '@/components/mail/AdvancedSearchPanel';
 import MailDetail from '@/components/mail/MailDetail';
 import ThreadView from '@/components/mail/ThreadView';
 import ComposeModal, { type ComposeMode } from '@/components/mail/ComposeModal';
+import OutboxList, { OUTBOX_VIEW_ID } from '@/components/mail/OutboxList';
 import BriefingPanel from '@/components/mail/BriefingPanel';
 import CommitmentsPanel from '@/components/mail/CommitmentsPanel';
 import TaskModal, { type Task } from '@/components/tasks/TaskModal';
@@ -38,6 +39,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Search, RefreshCw, Newspaper, ClipboardCheck, MessageCircleQuestion, X as XIcon, Menu, ChevronLeft, SlidersHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useOffline } from '@/lib/offline/provider';
+import type { MailSendPayload } from '@/lib/offline/mailSend';
 import { toast } from 'sonner';
 
 const TRIAGE_CHIPS: { id: TriageLabel; label: string }[] = [
@@ -86,6 +88,20 @@ export default function MailPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [folders, setFolders] = useState<any[]>([]);
   const [activeFolderId, setActiveFolderId] = useState<string>('');
+  /** The Outbox is a view, not a folder: it never becomes activeFolderId, so
+   *  the messages query is never fired for a folder the provider lacks. */
+  const [outboxOpen, setOutboxOpen] = useState(false);
+  // Shared by the docked sidebar and the mobile drawer so the two cannot
+  // disagree about what is selected.
+  const selectFolder = useCallback((id: string) => {
+    if (id === OUTBOX_VIEW_ID) {
+      setOutboxOpen(true);
+      return;
+    }
+    setOutboxOpen(false);
+    setActiveFolderId(id);
+  }, []);
+  const sidebarActiveId = outboxOpen ? OUTBOX_VIEW_ID : activeFolderId;
   const [activeMessageId, setActiveMessageId] = useState<string | undefined>();
   const [activeMessage, setActiveMessage] = useState<any | null>(null);
 
@@ -273,9 +289,16 @@ export default function MailPage() {
   useEffect(() => { setTriageLabelFilter(null); }, [activeFolderId]);
   // Rows without a card are filtered OUT while a chip is active.
   const triageFilteredMessages = useMemo(() => {
-    if (!triageLabelFilter) return messages;
-    return messages.filter((m) => cardsById[m.id]?.label === triageLabelFilter);
-  }, [messages, triageLabelFilter, cardsById]);
+    // A draft whose send is queued or failed is already on its way out: leaving
+    // its row in /Drafts would let the user open and send the same message a
+    // second time. The Outbox is where that copy is acted on now.
+    const queued = offline.queuedDraftIds;
+    const visible = queued.size === 0
+      ? messages
+      : messages.filter((m) => !m.zimbraId || !queued.has(m.zimbraId));
+    if (!triageLabelFilter) return visible;
+    return visible.filter((m) => cardsById[m.id]?.label === triageLabelFilter);
+  }, [messages, triageLabelFilter, cardsById, offline.queuedDraftIds]);
 
   // ── Mute state ─────────────────────────────────────────────────────────────
   const [mutedConversationIds, setMutedConversationIds] = useState<string[]>([]);
@@ -333,6 +356,25 @@ export default function MailPage() {
     subject: string;
     body: string;
   } | null>(null);
+
+  /**
+   * Reopen a composer from a send that is no longer queued — the user hit Undo
+   * inside the send window, or Edit on an Outbox row. The caller has already
+   * cancelled the queued op, so this is the only remaining copy of the message.
+   */
+  const restoreQueued = useCallback((payload: MailSendPayload) => {
+    setComposeDraftProps({
+      zimbraId: payload.savedDraftId ?? '',
+      to: payload.message.to,
+      cc: payload.message.cc ?? [],
+      bcc: payload.message.bcc ?? [],
+      subject: payload.message.subject,
+      body: payload.message.body,
+    });
+    setComposeMode(payload.compose.mode);
+    setOutboxOpen(false);
+    setComposeOpen(true);
+  }, []);
 
   // Compose prefill handed over by another page (Contacts → "Email this group").
   // Reads location directly rather than useSearchParams(), which would require a
@@ -1424,8 +1466,8 @@ export default function MailPage() {
     >
       <Sidebar
         folders={folders}
-        activeFolderId={activeFolderId}
-        onFolderSelect={(id) => setActiveFolderId(id)}
+        activeFolderId={sidebarActiveId}
+        onFolderSelect={selectFolder}
         onCompose={() => { setComposeOpen(true); setComposeMode('new'); }}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
@@ -1439,8 +1481,8 @@ export default function MailPage() {
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
         folders={folders}
-        activeFolderId={activeFolderId}
-        onFolderSelect={(id) => setActiveFolderId(id)}
+        activeFolderId={sidebarActiveId}
+        onFolderSelect={selectFolder}
         onCompose={() => { setComposeOpen(true); setComposeMode('new'); }}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
@@ -1476,6 +1518,8 @@ export default function MailPage() {
               <h2 className="text-display text-foreground">
                 {isSearchMode
                   ? 'Search'
+                  : outboxOpen
+                  ? 'Outbox'
                   : (folders.find((f) => f.id === activeFolderId)?.name ?? 'Inbox')}
               </h2>
               {!isSearchMode && (
@@ -1616,6 +1660,9 @@ export default function MailPage() {
           </div>
         )}
 
+        {/* Search wins over the Outbox for the same reason it wins over the
+            selected folder: results span everything, and the user is looking
+            at them. Clearing the search returns to whichever is selected. */}
         {isSearchMode ? (
           <MailList
             key="search"
@@ -1642,6 +1689,8 @@ export default function MailPage() {
             filterTagNames={selectedLabelNames}
             aiEnabled={aiEnabled}
           />
+        ) : outboxOpen ? (
+          <OutboxList onEdit={restoreQueued} />
         ) : (
           <>
             {hasAnyTriageCard && TRIAGE_CHIPS.some((c) => (triageLabelCounts[c.id] ?? 0) > 0) && (
@@ -1848,6 +1897,7 @@ export default function MailPage() {
         initialBcc={composeDraftProps?.bcc}
         initialSubject={composeDraftProps?.subject}
         initialBody={composeDraftProps?.body}
+        onRestoreQueued={restoreQueued}
       />
 
       <KeyboardShortcutsModal

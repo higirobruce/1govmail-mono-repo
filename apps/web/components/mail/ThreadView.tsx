@@ -450,6 +450,12 @@ export default function ThreadView({
         initialBody={inlineReply.initialBody}
         onClose={() => setInlineReply(null)}
         onSent={() => { setInlineReply(null); onReplySent?.(); }}
+        onRestoreQueued={(p) =>
+          // Only the body is restored: the inline reply has no To/Cc/Subject
+          // inputs of its own — it derives them from the message being
+          // answered, which is unchanged here. That is its existing shape.
+          setInlineReply({ mode: inlineReply.mode, target: inlineReply.target, initialBody: p.message.body })
+        }
       />
     </div>
   );

@@ -1,19 +1,67 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+import type { EnqueueArgs } from '@/lib/offline/provider';
+import type { MailSendPayload } from '@/lib/offline/mailSend';
+
+/** The shape ComposeModal passes to `toast.message` for the undo affordance. */
+interface UndoToastOptions {
+  duration?: number;
+  action: { label: string; onClick: () => void };
+}
+
+const { enqueueSpy, discardSendSpy, toastMessageSpy } = vi.hoisted(() => ({
+  enqueueSpy: vi.fn<(args: EnqueueArgs<MailSendPayload>) => Promise<string>>(async () => 'op-1'),
+  discardSendSpy: vi.fn<(id: string) => Promise<void>>(async () => {}),
+  toastMessageSpy: vi.fn<(message: string, options: UndoToastOptions) => string>(() => 'toast-1'),
+}));
 
 vi.mock('@tiptap/react', () => ({
   useEditor: () => null,
   EditorContent: () => <div data-testid="editor" />,
 }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: {
+    success: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    message: toastMessageSpy,
+    dismiss: vi.fn(),
+  },
+}));
 vi.mock('@/lib/docExport', () => ({ generateDocPdfBlob: vi.fn() }));
 vi.mock('./DocPickerDialog', () => ({ DocPickerDialog: () => null }));
+// The real picker is a popover + calendar; the schedule tests only care that
+// a value reaches `scheduleDateTime`.
+vi.mock('@/components/ui/date-time-picker', () => ({
+  DateTimePicker: ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
+    <input aria-label="Schedule at" value={value} onChange={(e) => onChange(e.target.value)} />
+  ),
+}));
 vi.mock('@/lib/api', () => ({
   api: {
     settings: { get: vi.fn(async () => ({})) },
-    mail: { getTemplates: vi.fn(async () => []) },
+    mail: {
+      getTemplates: vi.fn(async () => []),
+      send: vi.fn(async () => ({})),
+      sendWithFiles: vi.fn(async () => ({})),
+      saveDraft: vi.fn(async () => ({ zimbraId: 'd-1' })),
+      discardDraft: vi.fn(async () => ({})),
+      scheduleMessage: vi.fn(async () => ({})),
+    },
   },
+}));
+vi.mock('@/lib/offline/provider', () => ({
+  useOffline: () => ({
+    enqueue: enqueueSpy,
+    discardSend: discardSendSpy,
+    retrySend: vi.fn(),
+    mail: {},
+    sends: [],
+    queuedDraftIds: new Set<string>(),
+    status: { online: true, pending: 0, failed: 0 },
+  }),
 }));
 vi.mock('@/stores/auth.store', () => {
   const state = {
@@ -23,20 +71,36 @@ vi.mock('@/stores/auth.store', () => {
   return { useAuthStore: (sel?: any) => (sel ? sel(state) : state) };
 });
 
-import ComposeModal from './ComposeModal';
+import ComposeModal, { UNDO_WINDOW_MS } from './ComposeModal';
 import { useAIStore } from '@/stores/ai.store';
 import { api } from '@/lib/api';
 
-function renderCompose() {
+type ComposeProps = React.ComponentProps<typeof ComposeModal>;
+
+function renderComposeWith(props: Partial<ComposeProps> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <ComposeModal open mode="new" onClose={() => {}} />
+      <ComposeModal open mode="new" onClose={() => {}} {...props} />
     </QueryClientProvider>,
   );
 }
 
+function renderCompose() {
+  return renderComposeWith();
+}
+
+const sendButton = () => screen.getByRole('button', { name: 'Send' });
+const subjectInput = () => screen.getByPlaceholderText('Subject');
+
+async function clickSend() {
+  await act(async () => {
+    fireEvent.click(sendButton());
+  });
+}
+
 beforeEach(() => {
+  vi.clearAllMocks();
   useAIStore.setState({ enabled: true });
 });
 
@@ -102,4 +166,179 @@ describe('ComposeModal attachment capability', () => {
     await waitFor(() => expect(screen.queryByTitle('Attach file')).toBeNull());
     expect(screen.queryByTitle('Attach document')).toBeNull();
   });
+});
+
+describe('ComposeModal send validation', () => {
+  it('refuses to send with no subject, keeps the panel open and queues nothing', async () => {
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: '', onClose });
+
+    await clickSend();
+
+    expect(screen.getByText('Please add a subject')).toBeInTheDocument();
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('marks the Subject input invalid when the subject is missing', async () => {
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: '' });
+    expect(subjectInput()).toHaveAttribute('aria-invalid', 'false');
+
+    await clickSend();
+    expect(subjectInput()).toHaveAttribute('aria-invalid', 'true');
+
+    fireEvent.change(subjectInput(), { target: { value: 'Budget' } });
+    expect(subjectInput()).toHaveAttribute('aria-invalid', 'false');
+  });
+
+  it('refuses a whitespace-only subject', async () => {
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: '' });
+    fireEvent.change(subjectInput(), { target: { value: '   ' } });
+
+    await clickSend();
+
+    expect(screen.getByText('Please add a subject')).toBeInTheDocument();
+    expect(enqueueSpy).not.toHaveBeenCalled();
+  });
+
+  it('handleScheduledSend applies the same validation', async () => {
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: '' });
+    fireEvent.click(screen.getByTitle('Schedule send'));
+    const future = new Date(Date.now() + 86_400_000);
+    const local = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, '0')}-${String(future.getDate()).padStart(2, '0')}T10:00`;
+    fireEvent.change(screen.getByLabelText('Schedule at'), { target: { value: local } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Schedule' }));
+    });
+
+    expect(screen.getByText('Please add a subject')).toBeInTheDocument();
+    expect(api.mail.scheduleMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe('ComposeModal queues the send', () => {
+  it('enqueues the exact message payload, then closes', async () => {
+    const onClose = vi.fn();
+    const onSent = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose, onSent });
+
+    await clickSend();
+
+    expect(enqueueSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'mail.send',
+        maxAttempts: 1,
+        retainOnFailure: true,
+        payload: expect.objectContaining({
+          message: expect.objectContaining({ to: ['a@b.c'], subject: 'Budget' }),
+          savedDraftId: null,
+          attachments: [],
+          compose: { mode: 'new' },
+        }),
+      }),
+    );
+    expect(onSent).toHaveBeenCalled();
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('schedules the send for UNDO_WINDOW_MS in the future', async () => {
+    // A frozen clock, so notBefore is an exact value rather than a window.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T08:00:00.000Z'));
+    try {
+      renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget' });
+      await clickSend();
+
+      expect(enqueueSpy).toHaveBeenCalledTimes(1);
+      expect(enqueueSpy.mock.calls[0][0]).toMatchObject({
+        notBefore: Date.now() + UNDO_WINDOW_MS,
+      });
+      expect(UNDO_WINDOW_MS).toBe(5_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never calls api.mail.send directly from the component', async () => {
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget' });
+
+    await clickSend();
+
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+    expect(api.mail.send).not.toHaveBeenCalled();
+    expect(api.mail.sendWithFiles).not.toHaveBeenCalled();
+  });
+
+  it('does not discard the draft at send time', async () => {
+    renderComposeWith({
+      initialTo: ['a@b.c'],
+      initialSubject: 'Budget',
+      initialDraftZimbraId: 'd-1',
+    });
+
+    await clickSend();
+
+    expect(api.mail.discardDraft).not.toHaveBeenCalled();
+    expect(enqueueSpy.mock.calls[0][0].payload.savedDraftId).toBe('d-1');
+  });
+
+  it('gives two sends from the same draft different idempotency keys', async () => {
+    const first = renderComposeWith({
+      initialTo: ['a@b.c'],
+      initialSubject: 'Budget',
+      initialDraftZimbraId: 'd-1',
+    });
+    await clickSend();
+    first.unmount();
+
+    renderComposeWith({
+      initialTo: ['a@b.c'],
+      initialSubject: 'Budget',
+      initialDraftZimbraId: 'd-1',
+    });
+    await clickSend();
+
+    expect(enqueueSpy).toHaveBeenCalledTimes(2);
+    const keyA = enqueueSpy.mock.calls[0][0].idempotencyKey;
+    const keyB = enqueueSpy.mock.calls[1][0].idempotencyKey;
+    expect(keyA).toBeTruthy();
+    expect(keyA).not.toBe(keyB);
+  });
+
+  it('keeps the panel open when the queue refuses the send', async () => {
+    enqueueSpy.mockRejectedValueOnce(new Error('Offline outbox is unavailable'));
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose });
+
+    await clickSend();
+
+    expect(screen.getByText('Offline outbox is unavailable')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('Undo discards the queued op and hands the payload back', async () => {
+    enqueueSpy.mockResolvedValueOnce('op-42');
+    const onRestoreQueued = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onRestoreQueued });
+
+    await clickSend();
+
+    const [text, opts] = toastMessageSpy.mock.calls[0];
+    expect(text).toBe('Sending in 5 seconds…');
+    expect(opts.action.label).toBe('Undo');
+
+    await act(async () => {
+      opts.action.onClick();
+    });
+
+    expect(discardSendSpy).toHaveBeenCalledWith('op-42');
+    expect(onRestoreQueued).toHaveBeenCalledWith(enqueueSpy.mock.calls[0][0].payload);
+    // The runner may already have started it; nothing re-sends from here.
+    expect(api.mail.send).not.toHaveBeenCalled();
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });

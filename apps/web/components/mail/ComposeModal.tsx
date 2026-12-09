@@ -24,6 +24,10 @@ import {
   Clock, FileText, Calendar, Files, PenLine,
 } from 'lucide-react';
 import { api, type Doc } from '@/lib/api';
+import { useOffline } from '@/lib/offline/provider';
+import { MAIL_SEND_KIND, type MailSendMessage, type MailSendPayload } from '@/lib/offline/mailSend';
+import { validateCompose, type ComposeField } from '@/lib/mail/validateCompose';
+import { uuid } from '@/lib/uuid';
 import { sanitizeEmailHtml } from '@/lib/sanitize';
 import { generateDocPdfBlob } from '@/lib/docExport';
 import { textToHtml } from '@/lib/ai/textToHtml';
@@ -74,6 +78,9 @@ const FontSize = Extension.create({
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
+/** How long a queued send sits in the Outbox before the runner may pick it up. */
+export const UNDO_WINDOW_MS = 5_000;
+
 export interface ComposeMessage {
   id: string;
   subject: string | null;
@@ -109,6 +116,10 @@ interface ComposeModalProps {
   /** Render in-flow (a card below the message being answered) instead of the
    *  detached floating window. Used by the thread view for replies. */
   inline?: boolean;
+  /** Called when a queued send is cancelled during the undo window, or when
+   *  an Outbox row is edited. The host reopens a composer from the payload.
+   *  Omitted: the op is still cancelled and the draft stays in /Drafts. */
+  onRestoreQueued?: (payload: MailSendPayload) => void;
 }
 
 // ── Email chip input ──────────────────────────────────────────────────────────
@@ -244,8 +255,13 @@ export default function ComposeModal({
   initialDraftZimbraId, initialTo, initialCc, initialBcc, initialSubject, initialBody,
   autoSuggestReply,
   inline = false,
+  onRestoreQueued,
 }: ComposeModalProps) {
   const user = useAuthStore((s) => s.user);
+
+  // Sends go through the Outbox, so the message is durable before the panel
+  // closes and no failure path can throw it away.
+  const { enqueue, discardSend } = useOffline();
 
   // Attachment controls disappear when the institution switched uploads off:
   // the server refuses the send, so offering the button is a dead end.
@@ -310,10 +326,14 @@ export default function ComposeModal({
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // ── Undo send ──────────────────────────────────────────────────────────────
-  const undoCancelledRef = useRef(false);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Which field the last failed validation named, for the invalid styling. */
+  const [invalidField, setInvalidField] = useState<ComposeField | null>(null);
+  /** Editing the field we complained about takes the complaint back down. */
+  const clearInvalid = (field: ComposeField) => {
+    if (invalidField !== field) return;
+    setInvalidField(null);
+    setError(null);
+  };
 
   // ── Scheduled send ─────────────────────────────────────────────────────────
   const [showSchedule, setShowSchedule] = useState(false);
@@ -500,6 +520,7 @@ export default function ComposeModal({
       return;
     }
     setError(null);
+    setInvalidField(null);
     setSending(false);
     setAttachments([]);
     setForwardedAttachments([]);
@@ -942,65 +963,76 @@ export default function ComposeModal({
     return () => clearTimeout(t);
   }, [open, autoSuggestReply, originalMessage, aiEnabled, editor, handleSuggestReply]);
 
-  // ── Send (with 5-second undo window) ──────────────────────────────────────
+  // ── Send (validate, queue, then close) ────────────────────────────────────
+  // The message is handed to the Outbox before the panel goes away, so a
+  // missing subject, a dead VPN or a Zimbra timeout can no longer lose it.
   const handleSend = async () => {
-    if (to.length === 0) { setError('Please add at least one recipient'); return; }
+    const invalid = validateCompose({ to, subject });
+    if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     setError(null);
+    setInvalidField(null);
+
     const currentHtml = editor?.getHTML() ?? '';
     const finalBody = buildHtmlBody(currentHtml, mode, originalMessage);
-    const payload = {
+    const message: MailSendMessage = {
       to,
       ...(cc.length > 0 ? { cc } : {}),
       ...(bcc.length > 0 ? { bcc } : {}),
       subject,
       body: finalBody,
-      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: originalMessage?.id, replyType: 'r' } : {}),
-      ...(mode === 'forward' ? { replyToId: originalMessage?.id, replyType: 'w' } : {}),
+      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: originalMessage?.id, replyType: 'r' as const } : {}),
+      ...(mode === 'forward' ? { replyToId: originalMessage?.id, replyType: 'w' as const } : {}),
       ...(mode === 'forward' && forwardedAttachments.length > 0
         ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: originalMessage!.id, part: a.id })) }
         : {}),
     };
+    const payload: MailSendPayload = { message, attachments, savedDraftId, compose: { mode } };
 
-    undoCancelledRef.current = false;
-    // Dismiss the compose modal immediately so it feels fast
+    // Fresh per send: keying this on savedDraftId would make a second send
+    // from the same draft dedupe into the first and vanish silently.
+    let opId: string;
+    try {
+      opId = await enqueue({
+        kind: MAIL_SEND_KIND,
+        payload,
+        idempotencyKey: uuid(),
+        // At most once — the server has no idempotency key, so a retry would
+        // be a real second delivery. Keep the row so the user can retry by hand.
+        maxAttempts: 1,
+        retainOnFailure: true,
+        notBefore: Date.now() + UNDO_WINDOW_MS,
+      });
+    } catch (err: unknown) {
+      // Nothing is queued, so the panel must stay open — it is the only copy.
+      const msg = err instanceof Error ? err.message : 'Could not queue the message';
+      setError(msg);
+      toast.error('Could not queue the message', { description: msg });
+      return;
+    }
+
+    // Safe now: the payload outlives this component.
     onSent?.(); onClose();
-    if (savedDraftId) { api.mail.discardDraft(savedDraftId).catch(() => {}); }
 
-    // Show undo toast for 5 seconds
-    const toastId = toast.message('Sending in 5 seconds…', {
-      duration: 5200,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          undoCancelledRef.current = true;
-          if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-          toast.success('Send cancelled');
-        },
-      },
+    const cancel = async () => {
+      await discardSend(opId);
+      onRestoreQueued?.(payload);
+    };
+
+    toast.message('Sending in 5 seconds…', {
+      duration: UNDO_WINDOW_MS + 200,
+      action: { label: 'Undo', onClick: () => { void cancel(); } },
     });
-
-    undoTimerRef.current = setTimeout(async () => {
-      if (undoCancelledRef.current) return;
-      try {
-        if (attachments.length > 0) {
-          await api.mail.sendWithFiles(payload, attachments);
-        } else {
-          await api.mail.send(payload);
-        }
-        toast.dismiss(toastId);
-        toast.success('Message sent');
-      } catch (err: any) {
-        const msg = err.message ?? 'Failed to send message';
-        toast.error('Failed to send', { description: msg });
-      }
-    }, 5000);
   };
 
   // ── Scheduled Send ────────────────────────────────────────────────────────
+  // Not queued: scheduling is a server-side feature, and the server owns the
+  // delivery once it has accepted the request.
   const handleScheduledSend = async () => {
-    if (to.length === 0) { setError('Please add at least one recipient'); return; }
+    const invalid = validateCompose({ to, subject });
+    if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     if (!scheduleDateTime) { setError('Please pick a date to schedule'); return; }
     setError(null);
+    setInvalidField(null);
 
     const sendAt = new Date(scheduleDateTime);
     if (sendAt <= new Date()) { setError('Scheduled time must be in the future'); return; }
@@ -1098,7 +1130,7 @@ export default function ComposeModal({
                 {user?.displayName ? `${user.displayName} <${user.email}>` : user?.email}
               </span>
             </div>
-            <EmailChipInput label="To" value={to} onChange={setTo} placeholder="recipients@example.com" autoFocus={mode === 'forward'} />
+            <EmailChipInput label="To" value={to} onChange={(next) => { setTo(next); clearInvalid('to'); }} placeholder="recipients@example.com" autoFocus={mode === 'forward'} />
             {!showCcBcc ? (
               <button type="button" onClick={() => setShowCcBcc(true)}
                 className="ml-16 text-ui text-ink-3 hover:text-primary transition-colors flex items-center gap-1">
@@ -1116,7 +1148,11 @@ export default function ComposeModal({
             )}
             <div className="flex items-center gap-2">
               <Label className="text-ui font-medium text-ink-3 uppercase tracking-[0.06em] shrink-0 w-14 text-right">Subject</Label>
-              <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject"
+              <Input
+                value={subject}
+                onChange={(e) => { setSubject(e.target.value); clearInvalid('subject'); }}
+                placeholder="Subject"
+                aria-invalid={invalidField === 'subject'}
                 className="flex-1 h-8 bg-muted/30 border-border focus-visible:border-primary/50 focus-visible:ring-primary/20 text-body" />
             </div>
           </div>

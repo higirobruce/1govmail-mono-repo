@@ -999,30 +999,6 @@ export default function ComposeModal({
     };
     const payload: MailSendPayload = { message, attachments, savedDraftId, compose: { mode } };
 
-    // Attachments never enter the queue: a File does not survive the IndexedDB
-    // write (it comes back as `{}`), so queueing would silently drop the files.
-    // Send inline with the panel open — a failure lands in this composer.
-    if (attachments.length > 0) {
-      sendingRef.current = true;
-      setSending(true);
-      try {
-        await api.mail.sendWithFiles(message, attachments);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : 'Failed to send message';
-        sendingRef.current = false;
-        setSending(false);
-        setError(msg);
-        toast.error('Send failed', { description: msg });
-        return;
-      }
-      sendingRef.current = false;
-      setSending(false);
-      if (savedDraftId) { api.mail.discardDraft(savedDraftId).catch(() => {}); }
-      toast.success('Message sent');
-      onSent?.(); onClose();
-      return;
-    }
-
     // Fresh per send: keying this on savedDraftId would make a second send
     // from the same draft dedupe into the first and vanish silently.
     let opId: string;

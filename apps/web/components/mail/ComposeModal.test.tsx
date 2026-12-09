@@ -11,20 +11,34 @@ interface UndoToastOptions {
   action: { label: string; onClick: () => void };
 }
 
-const { enqueueSpy, discardSendSpy, toastMessageSpy } = vi.hoisted(() => ({
+/** Just enough of TipTap's options to reach the ⌘+Enter keydown handler. */
+interface CapturedEditorOptions {
+  editorProps: {
+    handleKeyDown: (view: unknown, event: Partial<KeyboardEvent> & { preventDefault: () => void }) => boolean;
+  };
+}
+
+const { enqueueSpy, discardSendSpy, toastMessageSpy, toastErrorSpy, editorOptions } = vi.hoisted(() => ({
   enqueueSpy: vi.fn<(args: EnqueueArgs<MailSendPayload>) => Promise<string>>(async () => 'op-1'),
   discardSendSpy: vi.fn<(id: string) => Promise<void>>(async () => {}),
   toastMessageSpy: vi.fn<(message: string, options: UndoToastOptions) => string>(() => 'toast-1'),
+  toastErrorSpy: vi.fn(),
+  // Latest options TipTap was configured with — the ⌘+Enter path runs through
+  // these, and it is the one send path the Send button's `disabled` never gates.
+  editorOptions: { current: null as CapturedEditorOptions | null },
 }));
 
 vi.mock('@tiptap/react', () => ({
-  useEditor: () => null,
+  useEditor: (options: CapturedEditorOptions) => {
+    editorOptions.current = options;
+    return null;
+  },
   EditorContent: () => <div data-testid="editor" />,
 }));
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
-    error: vi.fn(),
+    error: toastErrorSpy,
     info: vi.fn(),
     message: toastMessageSpy,
     dismiss: vi.fn(),
@@ -97,6 +111,24 @@ async function clickSend() {
   await act(async () => {
     fireEvent.click(sendButton());
   });
+}
+
+/** The ⌘+Enter send path, which never passes through the Send button. */
+async function pressCmdEnter() {
+  await act(async () => {
+    editorOptions.current!.editorProps.handleKeyDown(null, {
+      metaKey: true,
+      key: 'Enter',
+      preventDefault: () => {},
+    });
+  });
+}
+
+/** A promise the test resolves by hand, to hold `enqueue` mid-flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => { resolve = r; });
+  return { promise, resolve };
 }
 
 beforeEach(() => {
@@ -199,6 +231,22 @@ describe('ComposeModal send validation', () => {
 
     expect(screen.getByText('Please add a subject')).toBeInTheDocument();
     expect(enqueueSpy).not.toHaveBeenCalled();
+  });
+
+  it('clears the invalid subject when a template supplies one', async () => {
+    vi.mocked(api.mail.getTemplates).mockResolvedValueOnce([
+      { id: 't1', name: 'Memo', subject: 'Quarterly memo', body: '<p>Body</p>' },
+    ]);
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: '' });
+
+    await clickSend();
+    expect(subjectInput()).toHaveAttribute('aria-invalid', 'true');
+
+    fireEvent.mouseDown(await screen.findByTitle('Insert template'));
+    fireEvent.mouseDown(await screen.findByText('Memo'));
+
+    expect(subjectInput()).toHaveAttribute('aria-invalid', 'false');
+    expect(screen.queryByText('Please add a subject')).toBeNull();
   });
 
   it('handleScheduledSend applies the same validation', async () => {
@@ -306,6 +354,55 @@ describe('ComposeModal queues the send', () => {
     expect(keyA).not.toBe(keyB);
   });
 
+  it('only closes once the enqueue has resolved', async () => {
+    const pending = deferred<string>();
+    enqueueSpy.mockReturnValueOnce(pending.promise);
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose });
+
+    await clickSend();
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => {
+      pending.resolve('op-1');
+      await pending.promise;
+    });
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('enqueues once however many times the send is fired', async () => {
+    const pending = deferred<string>();
+    enqueueSpy.mockReturnValueOnce(pending.promise);
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget' });
+
+    await clickSend();
+    expect(sendButton()).toBeDisabled();
+
+    // ⌘+Enter bypasses `disabled` entirely, so the guard cannot live there.
+    await pressCmdEnter();
+    await clickSend();
+
+    expect(enqueueSpy).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      pending.resolve('op-1');
+      await pending.promise;
+    });
+    expect(sendButton()).not.toBeDisabled();
+  });
+
+  it('frees the Send button again when the queue refuses the send', async () => {
+    enqueueSpy.mockRejectedValueOnce(new Error('Offline outbox is unavailable'));
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget' });
+
+    await clickSend();
+
+    expect(sendButton()).not.toBeDisabled();
+    await clickSend();
+    expect(enqueueSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the panel open when the queue refuses the send', async () => {
     enqueueSpy.mockRejectedValueOnce(new Error('Offline outbox is unavailable'));
     const onClose = vi.fn();
@@ -336,6 +433,22 @@ describe('ComposeModal queues the send', () => {
     expect(onRestoreQueued).toHaveBeenCalledWith(enqueueSpy.mock.calls[0][0].payload);
     // The runner may already have started it; nothing re-sends from here.
     expect(api.mail.send).not.toHaveBeenCalled();
+  });
+
+  it('says so, and hands nothing back, when the Undo itself fails', async () => {
+    discardSendSpy.mockRejectedValueOnce(new Error('Dexie is gone'));
+    const onRestoreQueued = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onRestoreQueued });
+
+    await clickSend();
+    const [, opts] = toastMessageSpy.mock.calls[0];
+    await act(async () => {
+      opts.action.onClick();
+    });
+
+    expect(toastErrorSpy).toHaveBeenCalledWith('Could not cancel the send');
+    // The send is still queued — a composer here would risk a second copy.
+    expect(onRestoreQueued).not.toHaveBeenCalled();
   });
 });
 

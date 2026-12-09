@@ -325,6 +325,15 @@ export default function ComposeModal({
   const [subject, setSubject] = useState('');
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [sending, setSending] = useState(false);
+  /**
+   * Re-entrancy guard for handleSend. Awaiting the enqueue keeps the panel
+   * mounted and the Send button live, and ⌘+Enter reaches handleSend through
+   * a ref that `disabled` never gated — so without this a second invocation
+   * queues a second op under a second idempotency key, which the Outbox has
+   * no way to collapse: two real deliveries. The ref is the gate; `sending`
+   * only greys the button.
+   */
+  const sendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   /** Which field the last failed validation named, for the invalid styling. */
   const [invalidField, setInvalidField] = useState<ComposeField | null>(null);
@@ -521,6 +530,7 @@ export default function ComposeModal({
     }
     setError(null);
     setInvalidField(null);
+    sendingRef.current = false;
     setSending(false);
     setAttachments([]);
     setForwardedAttachments([]);
@@ -967,6 +977,7 @@ export default function ComposeModal({
   // The message is handed to the Outbox before the panel goes away, so a
   // missing subject, a dead VPN or a Zimbra timeout can no longer lose it.
   const handleSend = async () => {
+    if (sendingRef.current) return;
     const invalid = validateCompose({ to, subject });
     if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     setError(null);
@@ -991,6 +1002,8 @@ export default function ComposeModal({
     // Fresh per send: keying this on savedDraftId would make a second send
     // from the same draft dedupe into the first and vanish silently.
     let opId: string;
+    sendingRef.current = true;
+    setSending(true);
     try {
       opId = await enqueue({
         kind: MAIL_SEND_KIND,
@@ -1005,16 +1018,27 @@ export default function ComposeModal({
     } catch (err: unknown) {
       // Nothing is queued, so the panel must stay open — it is the only copy.
       const msg = err instanceof Error ? err.message : 'Could not queue the message';
+      sendingRef.current = false;
+      setSending(false);
       setError(msg);
       toast.error('Could not queue the message', { description: msg });
       return;
     }
+    sendingRef.current = false;
+    setSending(false);
 
     // Safe now: the payload outlives this component.
     onSent?.(); onClose();
 
     const cancel = async () => {
-      await discardSend(opId);
+      try {
+        await discardSend(opId);
+      } catch {
+        // The op is still queued and will go out. Saying so beats handing
+        // back a composer whose message is also on its way.
+        toast.error('Could not cancel the send');
+        return;
+      }
       onRestoreQueued?.(payload);
     };
 
@@ -1323,7 +1347,7 @@ export default function ComposeModal({
                                 type="button"
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  if (t.subject && !subject) setSubject(t.subject);
+                                  if (t.subject && !subject) { setSubject(t.subject); clearInvalid('subject'); }
                                   editor?.chain().focus().insertContent(t.body).run();
                                   setShowTemplates(false);
                                 }}
@@ -1655,7 +1679,7 @@ export default function ComposeModal({
               >
                 <Clock className="w-3.5 h-3.5" />
               </Button>
-              <Button size="sm" onClick={handleSend} disabled={to.length === 0}
+              <Button size="sm" onClick={handleSend} disabled={to.length === 0 || sending}
                 className="bg-primary hover:bg-primary/90 text-primary-foreground h-8 px-4 gap-1.5">
                 <Send className="w-3.5 h-3.5" /> Send{attachments.length > 0 ? ` (+${attachments.length})` : ''}
               </Button>

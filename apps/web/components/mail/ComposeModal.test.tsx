@@ -232,13 +232,11 @@ describe('ComposeModal container split', () => {
     expect(host.contains(aside(container))).toBe(true);
   });
 
-  it('lays the draft and the AI panel out as two columns above 760px', () => {
+  it('keeps the draft and the AI panel as grid siblings, draft first', () => {
     const { container } = renderCompose();
     const grid = aside(container).parentElement as HTMLElement;
     expect(grid.className).toContain('grid');
     expect(grid.className).toContain('grid-cols-1');
-    expect(grid.className).toContain('@[760px]:grid-cols-[1fr_320px]');
-    expect(grid.className).toContain('gap-3');
     // draft column first, aside second
     expect(grid.children.length).toBe(2);
     expect(grid.children[1]).toBe(aside(container));
@@ -257,9 +255,39 @@ describe('ComposeModal container split', () => {
     const { container } = renderCompose();
     const cls = aside(container).className;
     expect(cls).toContain('fixed inset-x-0 bottom-0');
-    expect(cls).toContain('@[760px]:static');
     expect(cls).toContain('@[760px]:max-h-none');
     expect(cls).toContain('@[760px]:rounded-xl');
+  });
+
+  it('closed panel holds a single column and leaves the flow at the split width', () => {
+    const { container } = renderCompose();
+    const a = aside(container);
+    const grid = a.parentElement as HTMLElement;
+    expect(grid.className).toContain('grid-cols-1');
+    expect(grid.className).not.toContain('@[760px]:grid-cols-[1fr_320px]');
+    expect(grid.className).toContain('overflow-x-clip');
+    expect(a.className).toContain('@[760px]:absolute');
+    expect(a.className).not.toContain('@[760px]:static');
+    expect(a.className).toContain('pointer-events-none');
+  });
+
+  it('open panel yields two columns (320px, 12px gap) and sits in the flow', async () => {
+    editorStub.deferred = true; // the auto-suggest needs a live editor
+    const { container } = renderComposeWith({
+      mode: 'reply',
+      originalMessage: { id: 'm', subject: 's', fromEmail: 'a@risa.gov.rw', fromName: 'A',
+        toRecipients: [], ccRecipients: [], bccRecipients: [], receivedAt: '2026-12-01T09:00:00.000Z',
+        bodyHtml: '<p>x</p>' } as any,
+      autoSuggestReply: true,
+    });
+    await waitFor(() => expect(aside(container).getAttribute('aria-hidden')).toBe('false'));
+    const a = aside(container);
+    const grid = a.parentElement as HTMLElement;
+    expect(grid.className).toContain('@[760px]:grid-cols-[1fr_320px]');
+    expect(grid.className).toContain('@[760px]:gap-3');
+    expect(a.className).toContain('@[760px]:static');
+    expect(a.className).not.toContain('@[760px]:absolute');
+    expect(a.className).not.toContain('pointer-events-none');
   });
 
   it('keeps the hidden state and aria-hidden binding while closed', () => {

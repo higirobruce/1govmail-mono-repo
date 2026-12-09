@@ -1281,7 +1281,13 @@ export default function ComposeModal({
           {/* ── Body area ── */}
           <div className="flex-1 min-h-0 overflow-y-auto">
             <div className="@container px-5 py-4">
-            <div className="grid grid-cols-1 @[760px]:grid-cols-[1fr_320px] gap-3">
+            <div className={cn(
+              // The second column exists only while the AI panel is open: a closed panel
+              // must not narrow the draft. relative + overflow-x-clip lets the closed
+              // panel park off to the right without a scrollbar or a hit area.
+              'relative grid grid-cols-1 overflow-x-clip',
+              rewriteOpen && '@[760px]:grid-cols-[1fr_320px] @[760px]:gap-3',
+            )}>
             <div className="min-w-0 flex flex-col">
 
               {/* Rich-text toolbar */}
@@ -1534,7 +1540,11 @@ export default function ComposeModal({
                       // Phone: bottom sheet pinned to the viewport so the draft stays
                       // visible above it. Container ≥760px: a grid column beside the draft.
                       'fixed inset-x-0 bottom-0 max-h-[45vh] z-30 rounded-b-none',
-                      '@[760px]:static @[760px]:max-h-none @[760px]:rounded-xl @[760px]:z-auto',
+                      '@[760px]:max-h-none @[760px]:rounded-xl @[760px]:z-auto',
+                      // Closed: leave the flow (and the column) so the draft keeps its width.
+                      rewriteOpen
+                        ? '@[760px]:static'
+                        : '@[760px]:absolute @[760px]:top-0 @[760px]:right-0 @[760px]:w-[320px]',
                       'flex flex-col overflow-hidden',
                       'transition-all duration-200 ease-out',
                       rewriteOpen

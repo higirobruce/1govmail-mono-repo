@@ -30,12 +30,22 @@ function getToken(): string | null {
   return null;
 }
 
+/** An HTTP failure from the API, carrying the status so callers need not parse messages. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function request<T>(
   path: string,
-  options: RequestInit & { timeoutMs?: number } = {},
+  options: RequestInit & { timeoutMs?: number; noAuthRedirect?: boolean } = {},
 ): Promise<T> {
   const token = getToken();
-  const { timeoutMs, signal: callerSignal, ...init } = options;
+  const { timeoutMs, noAuthRedirect, signal: callerSignal, ...init } = options;
 
   // Optional client-side timeout. Without it, a request that hangs at the
   // network level (the server accepts the connection but never responds) leaves
@@ -77,7 +87,9 @@ async function request<T>(
     // Only hard-redirect to /login when a token WAS sent and the server
     // still rejected it (genuine expiry / revocation). If we sent no token
     // the 401 is expected (unauthenticated call) and we just throw.
-    if (res.status === 401 && token && typeof window !== 'undefined') {
+    // `noAuthRedirect` opts out for background callers (the send queue), which
+    // must not log the user out or navigate away mid-view.
+    if (res.status === 401 && token && !noAuthRedirect && typeof window !== 'undefined') {
       // Clear the persisted auth state so the store starts fresh on /login
       localStorage.removeItem('auth');
       localStorage.removeItem('access_token'); // legacy key, safe to clear
@@ -85,10 +97,10 @@ async function request<T>(
       clearBodyCache(); // …nor their message bodies
       clearAttachmentBlobCache(); // …nor their attachment blobs
       window.location.replace('/login');
-      throw new Error('Session expired — please log in again');
+      throw new ApiError('Session expired — please log in again', 401);
     }
     const err = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(err.message ?? 'Request failed');
+    throw new ApiError(err.message ?? 'Request failed', res.status);
   }
 
   return res.json() as Promise<T>;
@@ -426,12 +438,16 @@ export const api = {
       if (USE_MOCK) return delay({ messages: [], total: 0, offset: 0, limit, hasMore: false });
       return request<any>(`/mail/search/semantic?q=${encodeURIComponent(query)}&limit=${limit}`, { signal: opts?.signal });
     },
-    send: (payload: any) => {
+    send: (payload: any, opts?: { noAuthRedirect?: boolean }) => {
       if (USE_MOCK) return delay({ success: true });
-      return request<any>('/mail/send', { method: 'POST', body: JSON.stringify(payload) });
+      return request<any>('/mail/send', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+        noAuthRedirect: opts?.noAuthRedirect,
+      });
     },
     /** Send a message with file attachments using multipart/form-data. */
-    sendWithFiles: (payload: any, files: File[]): Promise<any> => {
+    sendWithFiles: (payload: any, files: File[], opts?: { noAuthRedirect?: boolean }): Promise<any> => {
       if (USE_MOCK) return delay({ success: true });
       const token = getToken();
       const fd = new FormData();
@@ -444,13 +460,13 @@ export const api = {
         body: fd,
       }).then(async (res) => {
         if (!res.ok) {
-          if (res.status === 401 && token && typeof window !== 'undefined') {
+          if (res.status === 401 && token && !opts?.noAuthRedirect && typeof window !== 'undefined') {
             localStorage.removeItem('auth');
             window.location.replace('/login');
-            throw new Error('Session expired — please log in again');
+            throw new ApiError('Session expired — please log in again', 401);
           }
           const err = await res.json().catch(() => ({ message: res.statusText }));
-          throw new Error(err.message ?? 'Request failed');
+          throw new ApiError(err.message ?? 'Request failed', res.status);
         }
         return res.json();
       });

@@ -118,6 +118,15 @@ function sameSends(a: QueuedSend[], b: QueuedSend[]): boolean {
   );
 }
 
+function sameDraftIds(a: Set<string>, b: Set<string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
+}
+
+/** Shared so an empty queue keeps a stable identity across reconciles. */
+const NO_DRAFT_IDS: Set<string> = new Set();
+
 interface Stack {
   db: OfflineDB;
   outbox: Outbox;
@@ -136,6 +145,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     online: typeof navigator === 'undefined' ? true : navigator.onLine,
   });
   const [sends, setSends] = useState<QueuedSend[]>([]);
+  const [queuedDraftIds, setQueuedDraftIds] = useState<Set<string>>(NO_DRAFT_IDS);
 
   const stackRef = useRef<Stack | null>(null);
   const onFailedById = useRef(new Map<string, (err: string, op: OutboxOp) => void>());
@@ -151,16 +161,22 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         return { pending: 0, failed: 0, online };
       });
       setSends((prev) => (prev.length === 0 ? prev : []));
+      setQueuedDraftIds((prev) => (prev.size === 0 ? prev : NO_DRAFT_IDS));
       return;
     }
 
-    const [pending, failed] = await Promise.all([
-      stack.outbox.list({ status: 'pending' }),
-      stack.outbox.list({ status: 'failed' }),
-    ]);
+    // One scan. Outbox.list filters in JS, so a narrowed list costs the same,
+    // and the send rows must include 'running' ops, which neither a pending
+    // nor a failed list holds.
+    const ops = await stack.outbox.list();
 
-    let discarded = 0;
-    for (const op of failed) {
+    // Rows that are gone, or certain to be: a failed op that did not ask to be
+    // retained never survives a reconcile, whichever call ends up deleting it.
+    const discardedIds = new Set<string>();
+
+    for (const op of ops) {
+      if (op.status !== 'failed') continue;
+      if (!op.retainOnFailure) discardedIds.add(op.id);
       if (handledFailedIds.current.has(op.id)) continue;
       handledFailedIds.current.add(op.id);
       const cb = onFailedById.current.get(op.id);
@@ -173,14 +189,14 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         if (!op.retainOnFailure) {
           await stack.outbox.markDone(op.id);
           handledFailedIds.current.delete(op.id);
-          discarded += 1;
         }
       }
     }
 
-    // Read after the loop so rows just discarded above are already gone.
-    const sendOps = await stack.outbox.list({ kind: MAIL_SEND_KIND });
+    const live = ops.filter((op) => !discardedIds.has(op.id));
+    const sendOps = live.filter((op) => op.kind === MAIL_SEND_KIND);
     const now = Date.now();
+
     const nextSends = sendOps
       .filter((op) => isUserVisible(op, now))
       .sort((a, b) => b.createdAt - a.createdAt)
@@ -193,13 +209,22 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       }));
     setSends((prev) => (sameSends(prev, nextSends) ? prev : nextSends));
 
+    // Every live send suppresses its draft, the undo window included: that
+    // message is already on its way out, and /Drafts must not offer a second
+    // copy to re-send. So this reads the unfiltered rows, not nextSends.
+    const nextDraftIds = new Set(
+      sendOps
+        .map((op) => (op.payload as MailSendPayload).savedDraftId)
+        .filter((draftId): draftId is string => Boolean(draftId)),
+    );
+    setQueuedDraftIds((prev) => (sameDraftIds(prev, nextDraftIds) ? prev : nextDraftIds));
+
     setStatus((prev) => {
       const online = browserConnectivity.isOnline();
       const next: OfflineStatus = {
         // An op still inside its undo window is not something to report yet.
-        pending: pending.filter((op) => isUserVisible(op, now)).length,
-        // Rows discarded above are gone, so they must not inflate the pill.
-        failed: failed.length - discarded,
+        pending: live.filter((op) => op.status === 'pending' && isUserVisible(op, now)).length,
+        failed: live.filter((op) => op.status === 'failed').length,
         online,
       };
       if (
@@ -283,8 +308,9 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       const stack = stackRef.current;
       if (!stack) return;
       await stack.outbox.retry(id);
-      // The op is pending again: forget that its failure was handled, or a
-      // second failure would be skipped by reconcile's failed loop.
+      // The only cleanup a retained send ever gets. On the retry-then-succeed
+      // path the runner deletes the row without touching any ref, so without
+      // this the id would sit in the set for the rest of the session.
       handledFailedIds.current.delete(id);
       stack.runner.notify();
       await reconcile();
@@ -302,16 +328,6 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       await reconcile();
     },
     [reconcile],
-  );
-
-  const queuedDraftIds = useMemo(
-    () =>
-      new Set(
-        sends
-          .map((s) => s.payload.savedDraftId)
-          .filter((draftId): draftId is string => Boolean(draftId)),
-      ),
-    [sends],
   );
 
   const mail = useMemo<MailCacheRef>(

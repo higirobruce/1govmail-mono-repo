@@ -106,6 +106,8 @@ beforeEach(() => {
   seq += 1;
   userId = `u1-${seq}`;
   hoisted.auth.user = { id: userId };
+  // Never let an assertion read the previous test's context.
+  ctx = undefined as never;
 
   for (const fn of Object.values(mail)) fn.mockReset().mockResolvedValue({});
 
@@ -140,6 +142,32 @@ describe('OfflineProvider send queue', () => {
     expect(mail.send).not.toHaveBeenCalled();
     // It really is queued — just not due, so the undo window is still open.
     expect(await outboxRows()).toMatchObject([{ kind: MAIL_SEND_KIND, status: 'pending' }]);
+  });
+
+  it('suppresses the draft from the moment Send is pressed, before the send is visible', async () => {
+    await mount();
+
+    await act(async () => {
+      await ctx.enqueue({
+        kind: MAIL_SEND_KIND,
+        payload: sendPayload({ savedDraftId: 'draft-3' }),
+        maxAttempts: 1,
+        retainOnFailure: true,
+        notBefore: Date.now() + 5_000,
+      });
+    });
+    await flush();
+
+    // The send is deliberately invisible during the undo window, but the
+    // draft must already be suppressed or /Drafts offers a second copy.
+    expect(ctx.sends).toHaveLength(0);
+    expect(ctx.status.pending).toBe(0);
+    expect([...ctx.queuedDraftIds]).toEqual(['draft-3']);
+
+    await advance(6_000);
+
+    expect(mail.send).toHaveBeenCalledTimes(1);
+    expect(ctx.queuedDraftIds.size).toBe(0);
   });
 
   it('a failed send is retained and reported in sends and status.failed', async () => {
@@ -264,6 +292,39 @@ describe('OfflineProvider send queue', () => {
     expect(ctx.sends).toHaveLength(0);
     expect(ctx.queuedDraftIds.size).toBe(0);
     expect(await outboxRows()).toHaveLength(0);
+  });
+
+  it('lists sends newest first', async () => {
+    mail.send.mockRejectedValue(new Error('boom'));
+    await mount();
+
+    await act(async () => {
+      await ctx.enqueue({
+        kind: MAIL_SEND_KIND,
+        payload: sendPayload({ savedDraftId: 'older' }),
+        maxAttempts: 1,
+        retainOnFailure: true,
+      });
+    });
+    await flush();
+
+    // Move the clock on without firing the runner's timer.
+    vi.setSystemTime(Date.now() + 60_000);
+
+    await act(async () => {
+      await ctx.enqueue({
+        kind: MAIL_SEND_KIND,
+        payload: sendPayload({ savedDraftId: 'newer' }),
+        maxAttempts: 1,
+        retainOnFailure: true,
+      });
+    });
+    await flush();
+
+    expect(ctx.sends.map((s) => s.payload.savedDraftId)).toEqual(['newer', 'older']);
+    expect(ctx.sends[0].createdAt).toBeGreaterThan(ctx.sends[1].createdAt);
+    expect(ctx.status.failed).toBe(2);
+    expect([...ctx.queuedDraftIds].sort()).toEqual(['newer', 'older']);
   });
 
   it('retrySend puts a failed send back to pending with attempts reset', async () => {

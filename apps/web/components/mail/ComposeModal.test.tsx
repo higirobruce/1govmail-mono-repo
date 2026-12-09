@@ -204,12 +204,17 @@ describe('ComposeModal on phone widths', () => {
     }
   });
 
-  it('anchors the AI panel as a bottom sheet below sm', () => {
+  it('stacks the AI panel under the draft instead of pinning it to the viewport', () => {
     const { container } = renderCompose();
     const aside = container.querySelector('aside') as HTMLElement;
     expect(aside).toBeTruthy();
-    expect(aside.className).toContain('inset-x-0');
-    expect(aside.className).toContain('bottom-0');
+    // D8's narrow case is normal flow — a second grid row under the draft. A
+    // viewport-pinned sheet inside the body scroller would scroll away from it.
+    expect(aside.className).not.toMatch(POSITIONED_OUT_OF_FLOW);
+    expect(aside.className).not.toContain('inset-x-0');
+    const grid = aside.parentElement as HTMLElement;
+    expect(grid.className.split(/\s+/)).toContain('grid-cols-1');
+    expect(grid.children[1]).toBe(aside);
   });
 
   it('hides the minimise control below sm', () => {
@@ -219,6 +224,22 @@ describe('ComposeModal on phone widths', () => {
     expect(minimise.className).toContain('sm:inline-flex');
   });
 });
+
+/** Matches a Tailwind out-of-flow positioning utility, with or without a variant
+ *  prefix (`absolute`, `@[760px]:fixed`, `sm:sticky`). Used to prove the AI panel
+ *  stays in the grid's flow — `translate`/`opacity` alone must do the hiding. */
+const POSITIONED_OUT_OF_FLOW = /(^|[\s:])(fixed|absolute|sticky)(\s|$)/;
+
+/** jsdom ships no stylesheet, so a bare `toContain('hidden')` only proves a
+ *  spelling. Injecting the two display utilities under test lets the closed/open
+ *  states be asserted on *computed* display — a fact about the layout, which the
+ *  previous `@[760px]:absolute` parking (still `display:block`) would fail. */
+function withDisplayUtilities() {
+  const style = document.createElement('style');
+  style.textContent = '.hidden{display:none}.flex{display:flex}.grid{display:grid}';
+  document.head.appendChild(style);
+  return () => style.remove();
+}
 
 describe('ComposeModal container split', () => {
   const aside = (c: HTMLElement) => c.querySelector('aside') as HTMLElement;
@@ -235,8 +256,10 @@ describe('ComposeModal container split', () => {
   it('keeps the draft and the AI panel as grid siblings, draft first', () => {
     const { container } = renderCompose();
     const grid = aside(container).parentElement as HTMLElement;
-    expect(grid.className).toContain('grid');
-    expect(grid.className).toContain('grid-cols-1');
+    // whole tokens: `toContain('grid')` alone is satisfied by `grid-cols-1`
+    const classes = grid.className.split(/\s+/);
+    expect(classes).toContain('grid');
+    expect(classes).toContain('grid-cols-1');
     // draft column first, aside second
     expect(grid.children.length).toBe(2);
     expect(grid.children[1]).toBe(aside(container));
@@ -251,24 +274,40 @@ describe('ComposeModal container split', () => {
     expect(cls).not.toContain('sm:max-h-[60vh]');
   });
 
-  it('keeps the bottom sheet as default and returns to the flow above the threshold', () => {
+  it('never positions the AI panel out of the flow of its query container', () => {
+    // `container-type` does not establish a containing block for fixed descendants
+    // in any engine, so a `fixed` sheet in here would pin to the viewport while the
+    // body scrolls under it. Normal flow is the only correct answer at both widths.
     const { container } = renderCompose();
-    const cls = aside(container).className;
-    expect(cls).toContain('fixed inset-x-0 bottom-0');
-    expect(cls).toContain('@[760px]:max-h-none');
-    expect(cls).toContain('@[760px]:rounded-xl');
+    expect(aside(container).className).not.toMatch(POSITIONED_OUT_OF_FLOW);
   });
 
-  it('closed panel holds a single column and leaves the flow at the split width', () => {
+  it('gives the closed panel no layout footprint — no column, no row, no height', () => {
+    const restore = withDisplayUtilities();
+    try {
+      const { container } = renderCompose();
+      const a = aside(container);
+      const grid = a.parentElement as HTMLElement;
+      // display:none: contributes no grid row, no height and no scrollable extent.
+      expect(getComputedStyle(a).display).toBe('none');
+      // …and the grid never reserves the 320px column while the panel is closed.
+      expect(getComputedStyle(grid).display).toBe('grid');
+      expect(grid.className.split(/\s+/)).toContain('grid-cols-1');
+      expect(grid.className).not.toContain('@[760px]:grid-cols-[1fr_320px]');
+      // Hiding is not faked by parking it off-canvas, which still costs scroll extent.
+      expect(a.className).not.toMatch(POSITIONED_OUT_OF_FLOW);
+    } finally {
+      restore();
+    }
+  });
+
+  it('takes the closed panel out of the tab order and the a11y tree', () => {
     const { container } = renderCompose();
     const a = aside(container);
-    const grid = a.parentElement as HTMLElement;
-    expect(grid.className).toContain('grid-cols-1');
-    expect(grid.className).not.toContain('@[760px]:grid-cols-[1fr_320px]');
-    expect(grid.className).toContain('overflow-x-clip');
-    expect(a.className).toContain('@[760px]:absolute');
-    expect(a.className).not.toContain('@[760px]:static');
-    expect(a.className).toContain('pointer-events-none');
+    expect(a.hasAttribute('inert')).toBe(true);
+    expect(a.getAttribute('aria-hidden')).toBe('true');
+    // The controls exist in the DOM, so `inert` is what keeps them unreachable.
+    expect(a.querySelector('button[aria-label="Close"]')).toBeTruthy();
   });
 
   it('open panel yields two columns (320px, 12px gap) and sits in the flow', async () => {
@@ -280,20 +319,31 @@ describe('ComposeModal container split', () => {
         bodyHtml: '<p>x</p>' } as any,
       autoSuggestReply: true,
     });
-    await waitFor(() => expect(aside(container).getAttribute('aria-hidden')).toBe('false'));
-    const a = aside(container);
-    const grid = a.parentElement as HTMLElement;
-    expect(grid.className).toContain('@[760px]:grid-cols-[1fr_320px]');
-    expect(grid.className).toContain('@[760px]:gap-3');
-    expect(a.className).toContain('@[760px]:static');
-    expect(a.className).not.toContain('@[760px]:absolute');
-    expect(a.className).not.toContain('pointer-events-none');
+    const restore = withDisplayUtilities();
+    try {
+      await waitFor(() => expect(aside(container).getAttribute('aria-hidden')).toBe('false'));
+      const a = aside(container);
+      const grid = a.parentElement as HTMLElement;
+      expect(grid.className).toContain('@[760px]:grid-cols-[1fr_320px]');
+      // split on whitespace: `toContain('gap-3')` would also pass on `@[760px]:gap-3`
+      expect(grid.className.split(/\s+/)).toContain('gap-3');
+      // It is laid out, interactive and reachable — the mirror of the closed state.
+      expect(getComputedStyle(a).display).toBe('flex');
+      expect(a.hasAttribute('inert')).toBe(false);
+      expect(a.className).toContain('@[760px]:max-h-none');
+      expect(a.className).not.toMatch(POSITIONED_OUT_OF_FLOW);
+      expect(a.className).not.toContain('pointer-events-none');
+    } finally {
+      restore();
+    }
   });
 
-  it('keeps the hidden state and aria-hidden binding while closed', () => {
+  it('keeps the enter/exit transition across the display change', () => {
     const { container } = renderCompose();
     const a = aside(container);
     expect(a.getAttribute('aria-hidden')).toBe('true');
+    // `display` is a discrete property: without allow-discrete the exit would snap.
+    expect(a.className).toContain('transition-discrete');
     expect(a.className).toContain('translate-x-[120%]');
     expect(a.className).toContain('opacity-0');
     expect(a.className).toContain('pointer-events-none');

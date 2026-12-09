@@ -1281,275 +1281,276 @@ export default function ComposeModal({
           {/* ── Body area ── */}
           <div className="flex-1 min-h-0 overflow-y-auto">
             <div className="@container px-5 py-4">
-            <div className={cn(
-              // The second column exists only while the AI panel is open: a closed panel
-              // must not narrow the draft. relative + overflow-x-clip lets the closed
-              // panel park off to the right without a scrollbar or a hit area.
-              'relative grid grid-cols-1 overflow-x-clip',
-              rewriteOpen && '@[760px]:grid-cols-[1fr_320px] @[760px]:gap-3',
-            )}>
-            <div className="min-w-0 flex flex-col">
+              <div className={cn(
+                // One column by default: below 760px of container the AI panel stacks
+                // *below* the draft, in normal flow. The second 320px column exists only
+                // while the panel is open — a closed panel must never narrow the draft.
+                // overflow-x-clip keeps the panel's slide-in from flashing a scrollbar.
+                'grid grid-cols-1 overflow-x-clip',
+                // One `gap-3` serves both: the row gap when stacked, the column gap
+                // when split. It only applies while there is a second thing to space.
+                rewriteOpen && 'gap-3 @[760px]:grid-cols-[1fr_320px]',
+              )}>
+                <div className="min-w-0 flex flex-col">
 
-              {/* Rich-text toolbar */}
-              <div className="flex items-center gap-0.5 pb-2 mb-2 border-b border-border-faint flex-wrap">
+                  {/* Rich-text toolbar */}
+                  <div className="flex items-center gap-0.5 pb-2 mb-2 border-b border-border-faint flex-wrap">
 
-                {/* Font family */}
-                <select
-                  value={currentFontFamily}
-                  onChange={(e) => {
-                    if (e.target.value) editor?.chain().focus().setFontFamily(e.target.value).run();
-                    else editor?.chain().focus().unsetFontFamily().run();
-                  }}
-                  className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 mr-0.5"
-                  title="Font family"
-                >
-                  {FONT_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                </select>
+                    {/* Font family */}
+                    <select
+                      value={currentFontFamily}
+                      onChange={(e) => {
+                        if (e.target.value) editor?.chain().focus().setFontFamily(e.target.value).run();
+                        else editor?.chain().focus().unsetFontFamily().run();
+                      }}
+                      className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 mr-0.5"
+                      title="Font family"
+                    >
+                      {FONT_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                    </select>
 
-                {/* Font size */}
-                <select
-                  value={currentFontSize}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val) editor?.chain().focus().setMark('textStyle', { fontSize: `${val}px` }).run();
-                  }}
-                  className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 w-14 mr-0.5"
-                  title="Font size"
-                >
-                  {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                    {/* Font size */}
+                    <select
+                      value={currentFontSize}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val) editor?.chain().focus().setMark('textStyle', { fontSize: `${val}px` }).run();
+                      }}
+                      className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 w-14 mr-0.5"
+                      title="Font size"
+                    >
+                      {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
 
-                {/* Text colour */}
-                <button
-                  type="button"
-                  title="Text colour"
-                  onMouseDown={(e) => { e.preventDefault(); colorInputRef.current?.click(); }}
-                  className="hidden sm:block relative p-1.5 rounded hover:bg-muted/60 transition-colors"
-                >
-                  <span className="text-micro font-bold leading-none" style={{ color: currentColor ?? 'currentColor' }}>A</span>
-                  <span className="block h-[3px] w-4 rounded-sm mt-0.5" style={{ backgroundColor: currentColor ?? 'var(--foreground)' }} />
-                </button>
-                <input
-                  ref={colorInputRef}
-                  type="color"
-                  className="sr-only"
-                  defaultValue="#000000"
-                  onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
-                />
-
-                <div className="hidden sm:block w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                {/* Formatting */}
-                <ToolbarBtn title="Bold (⌘B)" onClick={() => editor?.chain().focus().toggleBold().run()} active={editor?.isActive('bold')}>
-                  <Bold className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Italic (⌘I)" onClick={() => editor?.chain().focus().toggleItalic().run()} active={editor?.isActive('italic')}>
-                  <Italic className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Underline (⌘U)" onClick={() => editor?.chain().focus().toggleUnderline().run()} active={editor?.isActive('underline')}>
-                  <UnderlineIcon className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Strikethrough" className="hidden sm:block" onClick={() => editor?.chain().focus().toggleStrike().run()} active={editor?.isActive('strike')}>
-                  <Strikethrough className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                <ToolbarBtn title="Ordered list" onClick={() => editor?.chain().focus().toggleOrderedList().run()} active={editor?.isActive('orderedList')}>
-                  <ListOrdered className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Bullet list" onClick={() => editor?.chain().focus().toggleBulletList().run()} active={editor?.isActive('bulletList')}>
-                  <List className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                <ToolbarBtn
-                  title={editor?.isActive('link') ? 'Remove link' : 'Insert link'}
-                  onClick={() => {
-                    if (editor?.isActive('link')) {
-                      editor.chain().focus().unsetLink().run();
-                    } else {
-                      const url = window.prompt('Enter URL (e.g. https://example.com):');
-                      if (url) editor?.chain().focus().setLink({ href: url }).run();
-                    }
-                  }}
-                  active={editor?.isActive('link')}
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                {/* File attach */}
-                {attachmentUpload && (<>
-                <ToolbarBtn title="Attach file" onClick={() => fileInputRef.current?.click()}>
-                  <Paperclip className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files ?? []);
-                    if (files.length) setAttachments((prev) => [...prev, ...files]);
-                    e.target.value = '';
-                  }}
-                />
-
-                {/* Attach doc from Docs module */}
-                <ToolbarBtn title="Attach document" onClick={() => setShowDocPicker(true)}>
-                  <Files className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                </>)}
-
-                {/* Templates */}
-                {(templates as any[]).length > 0 && (
-                  <div ref={templatesRef} className="relative">
-                    <ToolbarBtn title="Insert template" onClick={() => setShowTemplates((v) => !v)} active={showTemplates}>
-                      <FileText className="w-3.5 h-3.5" />
-                    </ToolbarBtn>
-                    {showTemplates && (
-                      <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
-                        <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                          Templates
-                        </p>
-                        <ul className="py-1 max-h-52 overflow-y-auto">
-                          {(templates as any[]).map((t) => (
-                            <li key={t.id}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  if (t.subject && !subject) { setSubject(t.subject); clearInvalid('subject'); }
-                                  editor?.chain().focus().insertContent(t.body).run();
-                                  setShowTemplates(false);
-                                }}
-                                className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                              >
-                                {t.name}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Rewrite (AI) — labeled pill, not a ghost icon: the AI
-                    features earn their visibility. */}
-                {aiEnabled && (
-                  <div ref={rewriteRef} className="relative">
+                    {/* Text colour */}
                     <button
                       type="button"
-                      title="Rewrite with AI"
-                      onMouseDown={(e) => { e.preventDefault(); setShowRewrite((v) => !v); }}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-ui font-medium transition-colors',
-                        showRewrite || rewriteOpen
-                          ? 'bg-primary/15 text-primary'
-                          : 'bg-primary/10 text-primary hover:bg-primary/20',
-                      )}
+                      title="Text colour"
+                      onMouseDown={(e) => { e.preventDefault(); colorInputRef.current?.click(); }}
+                      className="hidden sm:block relative p-1.5 rounded hover:bg-muted/60 transition-colors"
                     >
-                      <PenLine className="w-3.5 h-3.5" />
-                      AI
+                      <span className="text-micro font-bold leading-none" style={{ color: currentColor ?? 'currentColor' }}>A</span>
+                      <span className="block h-[3px] w-4 rounded-sm mt-0.5" style={{ backgroundColor: currentColor ?? 'var(--foreground)' }} />
                     </button>
-                    {showRewrite && (
-                      <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
-                        {originalMessage && (
-                          <>
+                    <input
+                      ref={colorInputRef}
+                      type="color"
+                      className="sr-only"
+                      defaultValue="#000000"
+                      onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
+                    />
+
+                    <div className="hidden sm:block w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    {/* Formatting */}
+                    <ToolbarBtn title="Bold (⌘B)" onClick={() => editor?.chain().focus().toggleBold().run()} active={editor?.isActive('bold')}>
+                      <Bold className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Italic (⌘I)" onClick={() => editor?.chain().focus().toggleItalic().run()} active={editor?.isActive('italic')}>
+                      <Italic className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Underline (⌘U)" onClick={() => editor?.chain().focus().toggleUnderline().run()} active={editor?.isActive('underline')}>
+                      <UnderlineIcon className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Strikethrough" className="hidden sm:block" onClick={() => editor?.chain().focus().toggleStrike().run()} active={editor?.isActive('strike')}>
+                      <Strikethrough className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    <ToolbarBtn title="Ordered list" onClick={() => editor?.chain().focus().toggleOrderedList().run()} active={editor?.isActive('orderedList')}>
+                      <ListOrdered className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Bullet list" onClick={() => editor?.chain().focus().toggleBulletList().run()} active={editor?.isActive('bulletList')}>
+                      <List className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    <ToolbarBtn
+                      title={editor?.isActive('link') ? 'Remove link' : 'Insert link'}
+                      onClick={() => {
+                        if (editor?.isActive('link')) {
+                          editor.chain().focus().unsetLink().run();
+                        } else {
+                          const url = window.prompt('Enter URL (e.g. https://example.com):');
+                          if (url) editor?.chain().focus().setLink({ href: url }).run();
+                        }
+                      }}
+                      active={editor?.isActive('link')}
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    {/* File attach */}
+                    {attachmentUpload && (<>
+                    <ToolbarBtn title="Attach file" onClick={() => fileInputRef.current?.click()}>
+                      <Paperclip className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        if (files.length) setAttachments((prev) => [...prev, ...files]);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    {/* Attach doc from Docs module */}
+                    <ToolbarBtn title="Attach document" onClick={() => setShowDocPicker(true)}>
+                      <Files className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    </>)}
+
+                    {/* Templates */}
+                    {(templates as any[]).length > 0 && (
+                      <div ref={templatesRef} className="relative">
+                        <ToolbarBtn title="Insert template" onClick={() => setShowTemplates((v) => !v)} active={showTemplates}>
+                          <FileText className="w-3.5 h-3.5" />
+                        </ToolbarBtn>
+                        {showTemplates && (
+                          <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
                             <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                              Reply
+                              Templates
                             </p>
-                            <ul className="py-1 border-b border-border-faint">
-                              <li>
-                                <button
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    void handleSuggestReply();
-                                  }}
-                                  className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                                >
-                                  Suggest reply
-                                </button>
-                              </li>
+                            <ul className="py-1 max-h-52 overflow-y-auto">
+                              {(templates as any[]).map((t) => (
+                                <li key={t.id}>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      if (t.subject && !subject) { setSubject(t.subject); clearInvalid('subject'); }
+                                      editor?.chain().focus().insertContent(t.body).run();
+                                      setShowTemplates(false);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                  >
+                                    {t.name}
+                                  </button>
+                                </li>
+                              ))}
                             </ul>
-                          </>
+                          </div>
                         )}
-                        <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                          Rewrite
-                        </p>
-                        <ul className="py-1">
-                          {([
-                            { id: 'paraphrase', label: 'Paraphrase' },
-                            { id: 'formal', label: 'More formal' },
-                            { id: 'concise', label: 'More concise' },
-                            { id: 'friendly', label: 'Friendlier' },
-                            { id: 'grammar', label: 'Fix grammar' },
-                          ] as { id: RewriteMode; label: string }[]).map((opt) => (
-                            <li key={opt.id}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  void handleRewrite(opt.id);
-                                }}
-                                className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                              >
-                                {opt.label}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
+                      </div>
+                    )}
+
+                    {/* Rewrite (AI) — labeled pill, not a ghost icon: the AI
+                        features earn their visibility. */}
+                    {aiEnabled && (
+                      <div ref={rewriteRef} className="relative">
+                        <button
+                          type="button"
+                          title="Rewrite with AI"
+                          onMouseDown={(e) => { e.preventDefault(); setShowRewrite((v) => !v); }}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-ui font-medium transition-colors',
+                            showRewrite || rewriteOpen
+                              ? 'bg-primary/15 text-primary'
+                              : 'bg-primary/10 text-primary hover:bg-primary/20',
+                          )}
+                        >
+                          <PenLine className="w-3.5 h-3.5" />
+                          AI
+                        </button>
+                        {showRewrite && (
+                          <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
+                            {originalMessage && (
+                              <>
+                                <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
+                                  Reply
+                                </p>
+                                <ul className="py-1 border-b border-border-faint">
+                                  <li>
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        void handleSuggestReply();
+                                      }}
+                                      className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                    >
+                                      Suggest reply
+                                    </button>
+                                  </li>
+                                </ul>
+                              </>
+                            )}
+                            <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
+                              Rewrite
+                            </p>
+                            <ul className="py-1">
+                              {([
+                                { id: 'paraphrase', label: 'Paraphrase' },
+                                { id: 'formal', label: 'More formal' },
+                                { id: 'concise', label: 'More concise' },
+                                { id: 'friendly', label: 'Friendlier' },
+                                { id: 'grammar', label: 'Fix grammar' },
+                              ] as { id: RewriteMode; label: string }[]).map((opt) => (
+                                <li key={opt.id}>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      void handleRewrite(opt.id);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
 
-              {/* TipTap editor */}
-              <div className="relative">
-                {editor?.isEmpty && (
-                  <div className="absolute top-0 left-0 text-body text-ink-4 pointer-events-none select-none">
-                    {placeholder}
+                  {/* TipTap editor */}
+                  <div className="relative">
+                    {editor?.isEmpty && (
+                      <div className="absolute top-0 left-0 text-body text-ink-4 pointer-events-none select-none">
+                        {placeholder}
+                      </div>
+                    )}
+                    <EditorContent editor={editor} />
                   </div>
-                )}
-                <EditorContent editor={editor} />
-              </div>
 
-              {/* Quoted original */}
-              {sanitizedQuoteHtml && (
-                <>
-                  <Separator className="my-4 bg-border-faint" />
-                  <div
-                    className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
-                    dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
-                  />
-                </>
-              )}
-            </div>
+                  {/* Quoted original */}
+                  {sanitizedQuoteHtml && (
+                    <>
+                      <Separator className="my-4 bg-border-faint" />
+                      <div
+                        className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
+                        dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
+                      />
+                    </>
+                  )}
+                </div>
 
                 {aiEnabled && (
                   <aside
                     aria-hidden={!rewriteOpen}
+                    inert={!rewriteOpen}
                     className={cn(
-                      'rounded-xl border border-border bg-card shadow-xl',
-                      // Phone: bottom sheet pinned to the viewport so the draft stays
-                      // visible above it. Container ≥760px: a grid column beside the draft.
-                      'fixed inset-x-0 bottom-0 max-h-[45vh] z-30 rounded-b-none',
-                      '@[760px]:max-h-none @[760px]:rounded-xl @[760px]:z-auto',
-                      // Closed: leave the flow (and the column) so the draft keeps its width.
+                      'rounded-xl border border-border bg-card shadow-xl overflow-hidden',
+                      // Never `fixed`: the composer body is a query container, and a panel
+                      // pinned to the viewport cannot be a column of it. Open at ≥760px it
+                      // is the grid's second column; below that it is the row under the
+                      // draft. Closed it is `display:none` — no column, no row, no height,
+                      // nothing to tab into. `transition-discrete` + `starting:` keep the
+                      // fade/slide on both the enter and the exit despite display:none.
+                      'transition-all duration-200 ease-out transition-discrete',
                       rewriteOpen
-                        ? '@[760px]:static'
-                        : '@[760px]:absolute @[760px]:top-0 @[760px]:right-0 @[760px]:w-[320px]',
-                      'flex flex-col overflow-hidden',
-                      'transition-all duration-200 ease-out',
-                      rewriteOpen
-                        ? 'translate-x-0 opacity-100 scale-100'
-                        : 'translate-x-[120%] opacity-0 scale-95 pointer-events-none',
+                        ? 'flex flex-col max-h-[45vh] @[760px]:max-h-none translate-x-0 opacity-100 scale-100 starting:translate-x-[120%] starting:opacity-0 starting:scale-95'
+                        : 'hidden translate-x-[120%] opacity-0 scale-95 pointer-events-none',
                     )}
                   >
                     <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-border-faint shrink-0">
@@ -1704,7 +1705,7 @@ export default function ComposeModal({
                     </div>
                   </aside>
                 )}
-            </div>
+              </div>
             </div>
           </div>
 

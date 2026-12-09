@@ -429,7 +429,9 @@ export default function ThreadView({
   // ── Inline reply ───────────────────────────────────────────────────────────
   // Replies compose in-flow, directly below the message being answered —
   // the detached floating window is kept for new messages and forwards.
-  const [inlineReply, setInlineReply] = useState<{ mode: 'reply' | 'replyAll'; target: any; initialBody?: string } | null>(null);
+  // bodyIsFinal: the body came back from a cancelled send, so it already carries
+  // its quoted original and signature. Only the restore path below sets it.
+  const [inlineReply, setInlineReply] = useState<{ mode: 'reply' | 'replyAll'; target: any; initialBody?: string; bodyIsFinal?: boolean } | null>(null);
   useEffect(() => { setInlineReply(null); }, [message?.id]);
 
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -450,11 +452,18 @@ export default function ThreadView({
         initialBody={inlineReply.initialBody}
         onClose={() => setInlineReply(null)}
         onSent={() => { setInlineReply(null); onReplySent?.(); }}
+        initialBodyIsFinal={inlineReply.bodyIsFinal}
         onRestoreQueued={(p) =>
           // Only the body is restored: the inline reply has no To/Cc/Subject
           // inputs of its own — it derives them from the message being
           // answered, which is unchanged here. That is its existing shape.
-          setInlineReply({ mode: inlineReply.mode, target: inlineReply.target, initialBody: p.message.body })
+          // The body is final, though, so it must not be quoted a second time.
+          setInlineReply({
+            mode: inlineReply.mode,
+            target: inlineReply.target,
+            initialBody: p.message.body,
+            bodyIsFinal: true,
+          })
         }
       />
     </div>

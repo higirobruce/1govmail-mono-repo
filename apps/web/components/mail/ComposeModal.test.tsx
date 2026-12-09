@@ -435,6 +435,89 @@ describe('ComposeModal queues the send', () => {
     expect(api.mail.send).not.toHaveBeenCalled();
   });
 
+  // ── Restoring a queued send ───────────────────────────────────────────────
+  // A restored send is already fully formed: its recipients, its "Re:" subject
+  // and its quoted body were all computed when it was first sent. Nothing here
+  // may be recomputed from whatever message happens to be open behind it.
+  const messageC = {
+    id: 'msg-C',
+    subject: 'Procurement schedule',
+    fromEmail: 'c@risa.gov.rw',
+    fromName: 'Person C',
+    toRecipients: [{ email: 'me@risa.gov.rw' }],
+    ccRecipients: [],
+    bccRecipients: [],
+    receivedAt: '2026-12-01T09:00:00.000Z',
+    bodyHtml: '<p>C body</p>',
+  } as unknown as NonNullable<ComposeProps['originalMessage']>;
+
+  const restoredReply = {
+    mode: 'reply' as const,
+    originalMessage: messageC,
+    initialTo: ['b@risa.gov.rw'],
+    initialCc: ['cc-b@risa.gov.rw'],
+    initialSubject: 'Re: Budget ceiling',
+    initialBody: '<p>my text</p><div>On Mon, B wrote:</div><blockquote>B body</blockquote>',
+    initialReplyToId: 'msg-B',
+    initialBodyIsFinal: true,
+  };
+
+  it('restores a queued reply to its own recipients, not the message that is open', async () => {
+    renderComposeWith(restoredReply);
+
+    // What the user sees is the message they wrote, addressed as they addressed it.
+    expect((subjectInput() as HTMLInputElement).value).toBe('Re: Budget ceiling');
+    expect(screen.getByText('b@risa.gov.rw')).toBeInTheDocument();
+    expect(screen.queryByText('c@risa.gov.rw')).toBeNull();
+
+    // And what is queued carries the same, down to the thread it belongs to.
+    await clickSend();
+    const sent = enqueueSpy.mock.calls[0][0].payload.message;
+    expect(sent.to).toEqual(['b@risa.gov.rw']);
+    expect(sent.cc).toEqual(['cc-b@risa.gov.rw']);
+    expect(sent.subject).toBe('Re: Budget ceiling');
+    expect(sent.replyToId).toBe('msg-B');
+  });
+
+  it('does not quote the original a second time into a restored body', async () => {
+    renderComposeWith(restoredReply);
+
+    await clickSend();
+    const sent = enqueueSpy.mock.calls[0][0].payload.message;
+    expect(sent.body).not.toContain('wrote:');
+    expect(sent.body).not.toContain('<blockquote');
+  });
+
+  it('still derives recipients from the original when the caller supplies none', async () => {
+    // The inline reply in ThreadView: no To/Cc/Subject inputs of its own, so it
+    // keeps deriving them from the message being answered — but its restored
+    // body is final all the same.
+    renderComposeWith({
+      mode: 'reply',
+      originalMessage: messageC,
+      initialBody: '<p>my text</p><div>On Mon, C wrote:</div><blockquote>C body</blockquote>',
+      initialBodyIsFinal: true,
+    });
+
+    await clickSend();
+    const sent = enqueueSpy.mock.calls[0][0].payload.message;
+    expect(sent.to).toEqual(['c@risa.gov.rw']);
+    expect(sent.subject).toBe('Re: Procurement schedule');
+    expect(sent.replyToId).toBe('msg-C');
+    expect(sent.body).not.toContain('wrote:');
+  });
+
+  it('still quotes the original on an ordinary reply', async () => {
+    renderComposeWith({ mode: 'reply', originalMessage: messageC });
+
+    await clickSend();
+    const sent = enqueueSpy.mock.calls[0][0].payload.message;
+    expect(sent.to).toEqual(['c@risa.gov.rw']);
+    expect(sent.replyToId).toBe('msg-C');
+    expect(sent.body).toContain('wrote:');
+    expect(sent.body).toContain('<blockquote');
+  });
+
   it('says so, and hands nothing back, when the Undo itself fails', async () => {
     discardSendSpy.mockRejectedValueOnce(new Error('Dexie is gone'));
     const onRestoreQueued = vi.fn();

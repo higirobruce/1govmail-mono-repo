@@ -31,7 +31,7 @@ vi.mock('@/hooks/useResizable', () => ({
 }));
 
 import Sidebar from './Sidebar';
-import { OUTBOX_VIEW_ID } from '@/components/mail/OutboxList';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useUIStore } from '@/stores/ui.store';
 
@@ -144,6 +144,20 @@ describe('Outbox entry', () => {
     expect(screen.getByText('Outbox')).toBeTruthy();
     expect(within(outboxRow()).queryByText('0')).toBeNull();
     expect(within(outboxRow()).queryByText('1')).toBeNull();
+  });
+
+  it('renders between Drafts and Archive, not at the end of the folder list', async () => {
+    // The row's position is what keeps it OUT of the SYSTEM_FOLDERS map, which
+    // is what stops `synced?.id ?? sf.id` turning the sentinel into a folder id.
+    offline.current.sends = [queuedSend('s1', 'failed')];
+    await renderWithQueue();
+
+    const names = ['Inbox', 'Sent', 'Drafts', 'Outbox', 'Archive', 'Spam', 'Trash'];
+    const rendered = screen
+      .getAllByRole('button')
+      .map((b) => names.find((n) => (b.textContent ?? '').startsWith(n)))
+      .filter((n): n is string => Boolean(n));
+    expect(rendered).toEqual(names);
   });
 
   it('selects the Outbox sentinel rather than a folder id', async () => {

@@ -15,7 +15,7 @@ import {
   PanelLeftClose, PanelLeftOpen, Clock,
 } from 'lucide-react';
 import { useOffline } from '@/lib/offline/provider';
-import { OUTBOX_VIEW_ID } from '@/components/mail/OutboxList';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import { cn } from '@/lib/utils';
 import { GlobalConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useUIStore } from '@/stores/ui.store';
@@ -700,7 +700,11 @@ export default function Sidebar({
           {systemFolders.slice(0, outboxAfter).map(renderSystemFolder)}
 
           {/* Outbox — only while something is actually queued; an always-present,
-              always-empty row is noise. Not a folder: it selects a sentinel. */}
+              always-empty row is noise. Not a folder: it selects a sentinel.
+              No iconBg either: chart-1..5 are aliases of primary/accent/success/
+              warning/destructive and all six system folders already claim those,
+              so a coloured tile here would read as a second Spam. The bare icon
+              is the treatment the other non-folder nav rows use. */}
           {sends.length > 0 && (
             <NavItem
               icon={Clock}
@@ -709,7 +713,6 @@ export default function Sidebar({
               badgeTone="destructive"
               active={activeFolderId === OUTBOX_VIEW_ID}
               onClick={() => { onFolderSelect(OUTBOX_VIEW_ID); onClose?.(); }}
-              iconBg="bg-warning"
               collapsed={railMode}
               collapsedBadge="count"
             />

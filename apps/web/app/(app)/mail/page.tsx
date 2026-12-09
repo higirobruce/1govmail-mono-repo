@@ -23,7 +23,8 @@ import AdvancedSearchPanel from '@/components/mail/AdvancedSearchPanel';
 import MailDetail from '@/components/mail/MailDetail';
 import ThreadView from '@/components/mail/ThreadView';
 import ComposeModal, { type ComposeMode } from '@/components/mail/ComposeModal';
-import OutboxList, { OUTBOX_VIEW_ID } from '@/components/mail/OutboxList';
+import OutboxList from '@/components/mail/OutboxList';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import BriefingPanel from '@/components/mail/BriefingPanel';
 import CommitmentsPanel from '@/components/mail/CommitmentsPanel';
 import TaskModal, { type Task } from '@/components/tasks/TaskModal';
@@ -102,6 +103,18 @@ export default function MailPage() {
     setActiveFolderId(id);
   }, []);
   const sidebarActiveId = outboxOpen ? OUTBOX_VIEW_ID : activeFolderId;
+
+  /**
+   * A draft whose send is queued or failed is already on its way out: leaving
+   * its row in a list would let the user open and send the same message a
+   * second time. The Outbox is where that copy is acted on now. Applied to
+   * every list of provider rows — search hits reach /Drafts too.
+   */
+  const suppressQueuedDrafts = useCallback(<T extends { zimbraId?: string }>(rows: T[]): T[] => {
+    const queued = offline.queuedDraftIds;
+    if (queued.size === 0) return rows;
+    return rows.filter((m) => !m.zimbraId || !queued.has(m.zimbraId));
+  }, [offline.queuedDraftIds]);
   const [activeMessageId, setActiveMessageId] = useState<string | undefined>();
   const [activeMessage, setActiveMessage] = useState<any | null>(null);
 
@@ -289,16 +302,10 @@ export default function MailPage() {
   useEffect(() => { setTriageLabelFilter(null); }, [activeFolderId]);
   // Rows without a card are filtered OUT while a chip is active.
   const triageFilteredMessages = useMemo(() => {
-    // A draft whose send is queued or failed is already on its way out: leaving
-    // its row in /Drafts would let the user open and send the same message a
-    // second time. The Outbox is where that copy is acted on now.
-    const queued = offline.queuedDraftIds;
-    const visible = queued.size === 0
-      ? messages
-      : messages.filter((m) => !m.zimbraId || !queued.has(m.zimbraId));
+    const visible = suppressQueuedDrafts(messages);
     if (!triageLabelFilter) return visible;
     return visible.filter((m) => cardsById[m.id]?.label === triageLabelFilter);
-  }, [messages, triageLabelFilter, cardsById, offline.queuedDraftIds]);
+  }, [messages, triageLabelFilter, cardsById, suppressQueuedDrafts]);
 
   // ── Mute state ─────────────────────────────────────────────────────────────
   const [mutedConversationIds, setMutedConversationIds] = useState<string[]>([]);
@@ -355,12 +362,20 @@ export default function MailPage() {
     bcc: string[];
     subject: string;
     body: string;
+    /** Set only when restoring a queued send — see restoreQueued. */
+    replyToId?: string;
+    bodyIsFinal?: boolean;
   } | null>(null);
 
   /**
    * Reopen a composer from a send that is no longer queued — the user hit Undo
    * inside the send window, or Edit on an Outbox row. The caller has already
    * cancelled the queued op, so this is the only remaining copy of the message.
+   *
+   * Everything here is already final: the recipients the user typed, the "Re:"
+   * subject and the body with its quoted original. Handing the composer explicit
+   * recipients is what stops it re-deriving all of that from whatever message
+   * the reader has open, which would re-address the message to a stranger.
    */
   const restoreQueued = useCallback((payload: MailSendPayload) => {
     setComposeDraftProps({
@@ -370,6 +385,8 @@ export default function MailPage() {
       bcc: payload.message.bcc ?? [],
       subject: payload.message.subject,
       body: payload.message.body,
+      replyToId: payload.message.replyToId,
+      bodyIsFinal: true,
     });
     setComposeMode(payload.compose.mode);
     setOutboxOpen(false);
@@ -414,6 +431,12 @@ export default function MailPage() {
   const [advancedFilter, setAdvancedFilter]     = useState<MailSearchFilter | null>(null);
   const [advancedSearchOpen, setAdvancedSearchOpen] = useState(false);
   const isSearchMode = searchQuery.trim().length > 0 || advancedFilter !== null;
+  // Hits span every folder, /Drafts included, so a queued draft can surface
+  // here too — and opening it from a search re-sends it just as readily.
+  const visibleSearchResults = useMemo(
+    () => suppressQueuedDrafts(searchResults),
+    [searchResults, suppressQueuedDrafts],
+  );
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Settings fetch (shares the ['settings'] cache with ComposeModal) — used
@@ -1522,7 +1545,8 @@ export default function MailPage() {
                   ? 'Outbox'
                   : (folders.find((f) => f.id === activeFolderId)?.name ?? 'Inbox')}
               </h2>
-              {!isSearchMode && (
+              {/* Folder dropdown caret — the Outbox has no such menu. */}
+              {!isSearchMode && !outboxOpen && (
                 <svg className="w-3.5 h-3.5 text-muted-foreground/40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
@@ -1666,7 +1690,7 @@ export default function MailPage() {
         {isSearchMode ? (
           <MailList
             key="search"
-            messages={searchResults}
+            messages={visibleSearchResults}
             activeMessageId={activeMessageId}
             loading={loadingSearch && searchResults.length === 0}
             loadingMore={loadingMoreSearch}
@@ -1897,6 +1921,8 @@ export default function MailPage() {
         initialBcc={composeDraftProps?.bcc}
         initialSubject={composeDraftProps?.subject}
         initialBody={composeDraftProps?.body}
+        initialReplyToId={composeDraftProps?.replyToId}
+        initialBodyIsFinal={composeDraftProps?.bodyIsFinal}
         onRestoreQueued={restoreQueued}
       />
 

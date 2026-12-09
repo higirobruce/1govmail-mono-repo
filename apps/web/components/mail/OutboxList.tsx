@@ -9,9 +9,9 @@ import { Button } from '@/components/ui/button';
 import { useOffline, type QueuedSend } from '@/lib/offline/provider';
 import type { MailSendPayload } from '@/lib/offline/mailSend';
 
-/** The sentinel the sidebar and the mail page agree on. Deliberately not a
- *  folder id: it must never reach api.mail.getMessages. */
-export const OUTBOX_VIEW_ID = '__outbox__';
+// Re-exported so existing importers of this module keep working; the constant
+// itself lives in lib/ so the sidebar can read it without pulling in this view.
+export { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 
 /**
  * Queued and failed sends. A dedicated list rather than MailList: every MailList

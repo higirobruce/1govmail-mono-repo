@@ -110,6 +110,14 @@ interface ComposeModalProps {
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
+  /** The thread a restored send belongs to. Preferred over originalMessage's id,
+   *  which is whatever the host has open — not necessarily what was replied to. */
+  initialReplyToId?: string;
+  /** The body is already the finished message: it carries its quoted original
+   *  and its signature because it went through a full compose before being
+   *  queued. Set when reopening a send that was undone or edited out of the
+   *  Outbox, so nothing is appended to it a second time. */
+  initialBodyIsFinal?: boolean;
   /** When true and originalMessage is present, automatically run Suggest Reply
    *  once the modal opens. Used by the thread toolbar's Quick Reply action. */
   autoSuggestReply?: boolean;
@@ -253,11 +261,19 @@ const TITLE: Record<ComposeMode, string> = { new: 'New Message', reply: 'Reply',
 export default function ComposeModal({
   open, mode, originalMessage, onClose, onSent,
   initialDraftZimbraId, initialTo, initialCc, initialBcc, initialSubject, initialBody,
+  initialReplyToId, initialBodyIsFinal,
   autoSuggestReply,
   inline = false,
   onRestoreQueued,
 }: ComposeModalProps) {
   const user = useAuthStore((s) => s.user);
+
+  // A caller that supplies recipients has already decided who this message goes
+  // to — a restored send carries the addresses the user actually typed. The
+  // composer must then not re-derive To/Cc/Subject, nor the thread it replies
+  // to, from whatever message the host has open: reply to B, navigate to C,
+  // Outbox > Edit, and the text written for B would leave addressed to C.
+  const callerAddressed = initialTo !== undefined;
 
   // Sends go through the Outbox, so the message is durable before the panel
   // closes and no failure path can throw it away.
@@ -541,7 +557,7 @@ export default function ComposeModal({
     setReplyLength('standard');
     sigInserted.current = false; // reset so injection fires fresh on this open
 
-    if (mode === 'new' || !originalMessage) {
+    if (mode === 'new' || !originalMessage || callerAddressed) {
       if (initialTo || initialDraftZimbraId) {
         setTo(initialTo ?? []);
         setCc(initialCc ?? []);
@@ -627,7 +643,10 @@ export default function ComposeModal({
   // The pre-populate effect above is declared first so React always runs it
   // before this one, guaranteeing sigInserted is reset before we try to inject.
   useEffect(() => {
-    if (!editor || !open || sigInserted.current || initialDraftZimbraId || !signatureHtml) return;
+    // initialBodyIsFinal for the same reason as initialDraftZimbraId: that body
+    // already went through a compose, signature and all. Appending another one
+    // is the same defect as re-quoting the original.
+    if (!editor || !open || sigInserted.current || initialDraftZimbraId || initialBodyIsFinal || !signatureHtml) return;
     sigInserted.current = true;
     const sigNode = `<div data-sig="1">${signatureHtml}</div>`;
     if (editor.getText().trim().length === 0) {
@@ -642,7 +661,7 @@ export default function ComposeModal({
         .focus('start')
         .run();
     }
-  }, [editor, open, signatureHtml, initialDraftZimbraId]);
+  }, [editor, open, signatureHtml, initialDraftZimbraId, initialBodyIsFinal]);
 
   // ── Explicit save draft ───────────────────────────────────────────────────
   // Autosave was removed by product decision: users save drafts explicitly via
@@ -984,15 +1003,21 @@ export default function ComposeModal({
     setInvalidField(null);
 
     const currentHtml = editor?.getHTML() ?? '';
-    const finalBody = buildHtmlBody(currentHtml, mode, originalMessage);
+    // A restored body already ends in the quoted original; quoting again would
+    // append the thread a second time on every undo-and-resend.
+    const finalBody = initialBodyIsFinal ? currentHtml : buildHtmlBody(currentHtml, mode, originalMessage);
+    // A restored send belongs to the thread it was written for, not to whatever
+    // the host happens to have open now. Only a composer that derived its
+    // recipients from originalMessage may take its thread id from there too.
+    const replyTargetId = initialReplyToId ?? (callerAddressed ? undefined : originalMessage?.id);
     const message: MailSendMessage = {
       to,
       ...(cc.length > 0 ? { cc } : {}),
       ...(bcc.length > 0 ? { bcc } : {}),
       subject,
       body: finalBody,
-      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: originalMessage?.id, replyType: 'r' as const } : {}),
-      ...(mode === 'forward' ? { replyToId: originalMessage?.id, replyType: 'w' as const } : {}),
+      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: replyTargetId, replyType: 'r' as const } : {}),
+      ...(mode === 'forward' ? { replyToId: replyTargetId, replyType: 'w' as const } : {}),
       ...(mode === 'forward' && forwardedAttachments.length > 0
         ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: originalMessage!.id, part: a.id })) }
         : {}),

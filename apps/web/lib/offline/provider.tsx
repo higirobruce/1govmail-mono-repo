@@ -12,16 +12,21 @@ import {
 } from 'react';
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth.store';
-import { OfflineDB, type OutboxOp } from './db';
-import { Outbox } from './outbox';
+import { OfflineDB, type OutboxOp, type OutboxStatus } from './db';
+import { Outbox, isUserVisible } from './outbox';
 import { Runner, browserConnectivity, browserScheduler, type Handler } from './runner';
 import { MailCache } from './mailCache';
+import { MAIL_SEND_KIND, mailSendHandler, type MailSendPayload } from './mailSend';
 
 export interface EnqueueArgs<P = unknown> {
   kind: string;
   payload: P;
   idempotencyKey?: string;
   maxAttempts?: number;
+  /** Absolute ms before which the op must not run — the undo window. */
+  notBefore?: number;
+  /** Keep the row after it fails instead of discarding it. Sends only. */
+  retainOnFailure?: boolean;
   onFailed?: (error: string, op: OutboxOp) => void;
 }
 
@@ -29,6 +34,14 @@ export interface OfflineStatus {
   pending: number;
   failed: number;
   online: boolean;
+}
+
+export interface QueuedSend {
+  id: string;
+  payload: MailSendPayload;
+  status: OutboxStatus;
+  lastError?: string;
+  createdAt: number;
 }
 
 export interface MailCacheRef {
@@ -42,6 +55,12 @@ interface OfflineContextValue {
   enqueue<P = unknown>(args: EnqueueArgs<P>): Promise<string>;
   mail: MailCacheRef;
   status: OfflineStatus;
+  /** Visible mail.send ops, newest first. Excludes undue first attempts. */
+  sends: QueuedSend[];
+  /** zimbraIds of drafts with a queued or failed send — suppressed from /Drafts. */
+  queuedDraftIds: Set<string>;
+  retrySend(id: string): Promise<void>;
+  discardSend(id: string): Promise<void>;
 }
 
 const OfflineContext = createContext<OfflineContextValue | null>(null);
@@ -88,7 +107,16 @@ const HANDLERS: Record<string, Handler> = {
   'mail.bulkMarkRead': (async (p: MailBulkMarkReadPayload) => {
     await api.mail.bulkMarkRead(p.messageIds, p.read);
   }) as Handler,
+  [MAIL_SEND_KIND]: mailSendHandler as Handler,
 };
+
+/** A send row is identified by id; only these fields change what the UI draws. */
+function sameSends(a: QueuedSend[], b: QueuedSend[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (op, i) => op.id === b[i].id && op.status === b[i].status && op.lastError === b[i].lastError,
+  );
+}
 
 interface Stack {
   db: OfflineDB;
@@ -107,6 +135,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     failed: 0,
     online: typeof navigator === 'undefined' ? true : navigator.onLine,
   });
+  const [sends, setSends] = useState<QueuedSend[]>([]);
 
   const stackRef = useRef<Stack | null>(null);
   const onFailedById = useRef(new Map<string, (err: string, op: OutboxOp) => void>());
@@ -121,6 +150,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
         if (prev.pending === 0 && prev.failed === 0 && prev.online === online) return prev;
         return { pending: 0, failed: 0, online };
       });
+      setSends((prev) => (prev.length === 0 ? prev : []));
       return;
     }
 
@@ -129,6 +159,7 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       stack.outbox.list({ status: 'failed' }),
     ]);
 
+    let discarded = 0;
     for (const op of failed) {
       if (handledFailedIds.current.has(op.id)) continue;
       handledFailedIds.current.add(op.id);
@@ -137,14 +168,40 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       try {
         cb?.(op.lastError ?? 'Unknown error', op);
       } finally {
-        await stack.outbox.markDone(op.id);
-        handledFailedIds.current.delete(op.id);
+        // A retained op keeps both its row and its id in handledFailedIds:
+        // forgetting the id would re-fire onFailed on every later tick.
+        if (!op.retainOnFailure) {
+          await stack.outbox.markDone(op.id);
+          handledFailedIds.current.delete(op.id);
+          discarded += 1;
+        }
       }
     }
 
+    // Read after the loop so rows just discarded above are already gone.
+    const sendOps = await stack.outbox.list({ kind: MAIL_SEND_KIND });
+    const now = Date.now();
+    const nextSends = sendOps
+      .filter((op) => isUserVisible(op, now))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map<QueuedSend>((op) => ({
+        id: op.id,
+        payload: op.payload as MailSendPayload,
+        status: op.status,
+        lastError: op.lastError,
+        createdAt: op.createdAt,
+      }));
+    setSends((prev) => (sameSends(prev, nextSends) ? prev : nextSends));
+
     setStatus((prev) => {
       const online = browserConnectivity.isOnline();
-      const next: OfflineStatus = { pending: pending.length, failed: failed.length, online };
+      const next: OfflineStatus = {
+        // An op still inside its undo window is not something to report yet.
+        pending: pending.filter((op) => isUserVisible(op, now)).length,
+        // Rows discarded above are gone, so they must not inflate the pill.
+        failed: failed.length - discarded,
+        online,
+      };
       if (
         prev.pending === next.pending &&
         prev.failed === next.failed &&
@@ -210,6 +267,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       const id = await stack.outbox.enqueue(args.kind, args.payload, {
         idempotencyKey: args.idempotencyKey,
         maxAttempts: args.maxAttempts,
+        notBefore: args.notBefore,
+        retainOnFailure: args.retainOnFailure,
       });
       if (args.onFailed) onFailedById.current.set(id, args.onFailed as never);
       stack.runner.notify();
@@ -217,6 +276,42 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
       return id;
     },
     [reconcile],
+  );
+
+  const retrySend = useCallback(
+    async (id: string) => {
+      const stack = stackRef.current;
+      if (!stack) return;
+      await stack.outbox.retry(id);
+      // The op is pending again: forget that its failure was handled, or a
+      // second failure would be skipped by reconcile's failed loop.
+      handledFailedIds.current.delete(id);
+      stack.runner.notify();
+      await reconcile();
+    },
+    [reconcile],
+  );
+
+  const discardSend = useCallback(
+    async (id: string) => {
+      const stack = stackRef.current;
+      if (!stack) return;
+      await stack.outbox.markDone(id);
+      handledFailedIds.current.delete(id);
+      onFailedById.current.delete(id);
+      await reconcile();
+    },
+    [reconcile],
+  );
+
+  const queuedDraftIds = useMemo(
+    () =>
+      new Set(
+        sends
+          .map((s) => s.payload.savedDraftId)
+          .filter((draftId): draftId is string => Boolean(draftId)),
+      ),
+    [sends],
   );
 
   const mail = useMemo<MailCacheRef>(
@@ -249,8 +344,8 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   );
 
   const value = useMemo<OfflineContextValue>(
-    () => ({ enqueue, mail, status }),
-    [enqueue, mail, status],
+    () => ({ enqueue, mail, status, sends, queuedDraftIds, retrySend, discardSend }),
+    [enqueue, mail, status, sends, queuedDraftIds, retrySend, discardSend],
   );
 
   return <OfflineContext.Provider value={value}>{children}</OfflineContext.Provider>;

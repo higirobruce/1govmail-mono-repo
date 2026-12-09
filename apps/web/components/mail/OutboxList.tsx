@@ -22,6 +22,9 @@ export const OUTBOX_VIEW_ID = '__outbox__';
 export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPayload) => void }) {
   const { sends, retrySend, discardSend } = useOffline();
   const [retrying, setRetrying] = useState<Set<string>>(new Set());
+  const [editing, setEditing] = useState<Set<string>>(new Set());
+  // Synchronous twin of `editing`: two clicks can land before a re-render.
+  const editingIds = useRef<Set<string>>(new Set());
 
   // Latest ids, so a click on a row that has just left the queue is dropped
   // rather than sent to retrySend, which would silently no-op on a stale id.
@@ -48,14 +51,19 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
     try {
       await discardSend(id);
     } catch {
-      // The row stays visible, so the user can try again.
+      toast.error('Could not discard this message', {
+        description: 'The message is still in your Outbox.',
+      });
     }
   };
 
   const edit = async (send: QueuedSend) => {
     // A queued op and an editable copy of the same message must never coexist,
-    // or Send delivers it twice. Discard first; hand over only once it is gone.
-    if (!liveIds.current.has(send.id)) return;
+    // or Send delivers it twice. Discard first; hand over only once it is gone,
+    // and only once: a repeat click must not open a second editable copy.
+    if (!liveIds.current.has(send.id) || editingIds.current.has(send.id)) return;
+    editingIds.current.add(send.id);
+    setEditing(new Set(editingIds.current));
     try {
       await discardSend(send.id);
     } catch {
@@ -63,6 +71,9 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
         description: 'The message is still in your Outbox.',
       });
       return;
+    } finally {
+      editingIds.current.delete(send.id);
+      setEditing(new Set(editingIds.current));
     }
     onEdit(send.payload);
   };
@@ -107,7 +118,7 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
               ) : (
                 <Loader2 className="h-3.5 w-3.5 mt-0.5 shrink-0 animate-spin" aria-hidden />
               )}
-              <span>{failed ? send.lastError : 'Sending…'}</span>
+              <span>{failed ? send.lastError || 'Send failed' : 'Sending…'}</span>
             </p>
             <div className="flex items-center gap-1.5 mt-2">
               {failed && (
@@ -124,6 +135,7 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
               <Button
                 size="xs"
                 variant="outline"
+                disabled={editing.has(send.id)}
                 onClick={() => edit(send)}
                 aria-label={`Edit message to ${to.join(', ')}`}
               >

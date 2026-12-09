@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react';
 import { toast } from 'sonner';
 import type { QueuedSend } from '@/lib/offline/provider';
 
@@ -29,6 +29,14 @@ function make(over: Partial<QueuedSend> & { id: string }, to = ['a@x.gov.rw'], s
   };
 }
 
+/** Capture a button's React onClick while it is still mounted. Calling it after
+ *  the row has left simulates a click already in flight when the queue changed;
+ *  fireEvent on a detached node never reaches React, so it could not fail. */
+function captureHandler(btn: HTMLElement): () => unknown {
+  const key = Object.keys(btn).find((k) => k.startsWith('__reactProps'))!;
+  return (btn as any)[key].onClick;
+}
+
 beforeEach(() => {
   vi.mocked(toast.error).mockClear();
   retrySend.mockReset().mockResolvedValue(undefined);
@@ -41,7 +49,9 @@ describe('OutboxList', () => {
     expect(OUTBOX_VIEW_ID).toBe('__outbox__');
   });
 
-  it('shows one row per queued send, newest first, naming the addressee', () => {
+  // Order is the provider's guarantee (it sorts createdAt descending); the list
+  // renders `sends` as given, so this pins rendering order, not sorting.
+  it('renders one row per queued send in the order given, naming the addressee', () => {
     sends = [
       make({ id: 'new' }, ['alice@x.gov.rw', 'bob@x.gov.rw'], 'Newest subject'),
       make({ id: 'old' }, ['carol@x.gov.rw'], 'Oldest subject'),
@@ -77,15 +87,14 @@ describe('OutboxList', () => {
     await waitFor(() => expect((retries[0] as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it('Retry on a row that has just vanished does nothing', () => {
-    sends = [make({ id: 'f' })];
+  it('Retry on a row that has just vanished does nothing', async () => {
+    sends = [make({ id: 'f' }), make({ id: 'keep' })];
     const { rerender } = render(<OutboxList onEdit={vi.fn()} />);
-    const btn = screen.getByRole('button', { name: /retry/i });
-    sends = [];
+    const stale = captureHandler(screen.getAllByRole('button', { name: /retry/i })[0]);
+    sends = [make({ id: 'keep' })];
     rerender(<OutboxList onEdit={vi.fn()} />);
-    fireEvent.click(btn);
+    await act(async () => { await stale(); });
     expect(retrySend).not.toHaveBeenCalled();
-    expect(screen.queryByText('Session expired — sign in and retry')).toBeNull();
   });
 
   it('re-enables Retry after a no-op retry instead of claiming progress', async () => {
@@ -129,21 +138,57 @@ describe('OutboxList', () => {
     const onEdit = vi.fn();
     render(<OutboxList onEdit={onEdit} />);
     fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    await act(async () => { await Promise.resolve(); });
+    expect(discardSend).toHaveBeenCalledWith('e');
     expect(onEdit).not.toHaveBeenCalled();
-    release();
+    await act(async () => { release(); });
     await waitFor(() => expect(onEdit).toHaveBeenCalledWith(sends[0].payload));
   });
 
-  it('Edit on a row that has just vanished does nothing', () => {
-    sends = [make({ id: 'e' })];
+  it('Edit on a row that has just vanished does nothing', async () => {
+    sends = [make({ id: 'e' }), make({ id: 'keep' })];
     const onEdit = vi.fn();
     const { rerender } = render(<OutboxList onEdit={onEdit} />);
-    const btn = screen.getByRole('button', { name: /edit/i });
-    sends = [];
+    const staleBtn = screen.getAllByRole('button', { name: /edit/i })[0];
+    const stale = captureHandler(staleBtn);
+    sends = [make({ id: 'keep' })];
     rerender(<OutboxList onEdit={onEdit} />);
-    fireEvent.click(btn);
+    expect(staleBtn.isConnected).toBe(false);
+    await act(async () => { await stale(); });
     expect(discardSend).not.toHaveBeenCalled();
     expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it('a repeat Edit while the first is in flight opens one copy only', async () => {
+    sends = [make({ id: 'e' })];
+    let release!: () => void;
+    discardSend.mockReturnValue(new Promise<void>((r) => { release = r; }));
+    const onEdit = vi.fn();
+    render(<OutboxList onEdit={onEdit} />);
+    const btn = screen.getByRole('button', { name: /edit/i });
+    const props = Object.keys(btn).find((k) => k.startsWith('__reactProps'))!;
+    // Two invocations before any re-render, as a fast double-click produces.
+    const handler = (btn as any)[props].onClick;
+    await act(async () => { handler(); handler(); });
+    fireEvent.click(btn);
+    await act(async () => { release(); });
+    await waitFor(() => expect(onEdit).toHaveBeenCalled());
+    expect(discardSend).toHaveBeenCalledTimes(1);
+    expect(onEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it('Discard says so when it fails', async () => {
+    sends = [make({ id: 'x' })];
+    discardSend.mockRejectedValue(new Error('db locked'));
+    render(<OutboxList onEdit={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /discard/i }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not discard this message', expect.anything()));
+  });
+
+  it('falls back to a plain line when a failed row has no error text', () => {
+    sends = [make({ id: '1', lastError: '' })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    expect(screen.getByText('Send failed')).toBeTruthy();
   });
 
   it('renders an empty state when there is nothing queued', () => {

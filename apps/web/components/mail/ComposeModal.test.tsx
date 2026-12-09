@@ -18,6 +18,11 @@ interface CapturedEditorOptions {
   };
 }
 
+// Opt-in stateful editor. Off by default so the existing tests keep the cheap
+// `null` stub; on, it mirrors TipTap's immediatelyRender:false — null for the
+// first render, an instance that actually HOLDS content from the second.
+const editorStub = vi.hoisted(() => ({ deferred: false, html: '<p></p>' }));
+
 const { enqueueSpy, discardSendSpy, toastMessageSpy, toastErrorSpy, editorOptions } = vi.hoisted(() => ({
   enqueueSpy: vi.fn<(args: EnqueueArgs<MailSendPayload>) => Promise<string>>(async () => 'op-1'),
   discardSendSpy: vi.fn<(id: string) => Promise<void>>(async () => {}),
@@ -28,13 +33,43 @@ const { enqueueSpy, discardSendSpy, toastMessageSpy, toastErrorSpy, editorOption
   editorOptions: { current: null as CapturedEditorOptions | null },
 }));
 
-vi.mock('@tiptap/react', () => ({
-  useEditor: (options: CapturedEditorOptions) => {
-    editorOptions.current = options;
-    return null;
-  },
-  EditorContent: () => <div data-testid="editor" />,
-}));
+vi.mock('@tiptap/react', async () => {
+  const React = await import('react');
+  const makeEditor = () => {
+    const chain: unknown = new Proxy({}, {
+      get: (_t, prop) => (prop === 'run' ? () => true : () => chain),
+    });
+    return {
+      get isEmpty() { return editorStub.html === '' || editorStub.html === '<p></p>'; },
+      commands: {
+        setContent: (html: string) => { editorStub.html = html; return true; },
+        focus: () => true,
+        insertContent: () => true,
+      },
+      chain: () => chain,
+      isActive: () => false,
+      getAttributes: () => ({}),
+      getHTML: () => editorStub.html,
+      getText: () => editorStub.html.replace(/<[^>]*>/g, ''),
+      state: {
+        doc: { content: { size: 1 }, descendants: () => {}, textBetween: () => '' },
+        selection: { from: 0, to: 0 },
+      },
+    };
+  };
+  return {
+    useEditor: (options: CapturedEditorOptions) => {
+      editorOptions.current = options;
+      // Hooks are unconditional so the order never changes between modes.
+      const [ready, setReady] = React.useState(false);
+      const instance = React.useRef<ReturnType<typeof makeEditor> | null>(null);
+      if (!instance.current) instance.current = makeEditor();
+      React.useEffect(() => { setReady(true); }, []);
+      return editorStub.deferred && ready ? instance.current : null;
+    },
+    EditorContent: () => <div data-testid="editor" />,
+  };
+});
 vi.mock('sonner', () => ({
   toast: {
     success: vi.fn(),
@@ -133,6 +168,8 @@ function deferred<T>() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  editorStub.deferred = false;
+  editorStub.html = '<p></p>';
   useAIStore.setState({ enabled: true });
 });
 
@@ -505,6 +542,21 @@ describe('ComposeModal queues the send', () => {
     expect(sent.subject).toBe('Re: Procurement schedule');
     expect(sent.replyToId).toBe('msg-C');
     expect(sent.body).not.toContain('wrote:');
+  });
+
+  it('puts a restored body into an editor that appears after the first render', async () => {
+    // The thread's inline composer MOUNTS on restore, so TipTap hands back null
+    // for the first render and the open-effect's setContent lands on nothing.
+    // The restored text must survive that, or Undo delivers an empty message.
+    editorStub.deferred = true;
+    renderComposeWith(restoredReply);
+    await act(async () => {});
+
+    await clickSend();
+    const sent = enqueueSpy.mock.calls[0][0].payload.message;
+    expect(sent.body).toContain('my text');
+    // Exactly what was restored: nothing dropped, nothing quoted on top.
+    expect(sent.body).toBe(restoredReply.initialBody);
   });
 
   it('still quotes the original on an ordinary reply', async () => {

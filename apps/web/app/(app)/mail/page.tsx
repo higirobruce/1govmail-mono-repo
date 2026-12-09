@@ -437,6 +437,14 @@ export default function MailPage() {
     () => suppressQueuedDrafts(searchResults),
     [searchResults, suppressQueuedDrafts],
   );
+  /**
+   * The one list of rows the user can reach, in whichever mode they are in.
+   * BOTH MailLists and j/k navigation read this single value: when they were
+   * derived separately, j/k walked the raw arrays and would happily open a
+   * draft whose send was already queued — straight back to the duplicate
+   * delivery the suppression exists to prevent. Keep it one expression.
+   */
+  const displayedMessages = isSearchMode ? visibleSearchResults : triageFilteredMessages;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Settings fetch (shares the ['settings'] cache with ComposeModal) — used
@@ -1319,7 +1327,6 @@ export default function MailPage() {
   }, []);
 
   // ── Keyboard navigation helpers ─────────────────────────────────────────────
-  const displayedMessages = isSearchMode ? searchResults : messages;
   const currentIndex = displayedMessages.findIndex((m) => m.id === activeMessageId);
 
   // j/k move the selection instantly but debounce the body fetch ~150ms, so
@@ -1690,7 +1697,7 @@ export default function MailPage() {
         {isSearchMode ? (
           <MailList
             key="search"
-            messages={visibleSearchResults}
+            messages={displayedMessages}
             activeMessageId={activeMessageId}
             loading={loadingSearch && searchResults.length === 0}
             loadingMore={loadingMoreSearch}
@@ -1747,7 +1754,7 @@ export default function MailPage() {
             )}
             <MailList
               key="regular"
-              messages={triageFilteredMessages}
+              messages={displayedMessages}
               activeMessageId={activeMessageId}
               loading={loadingMessages && messages.length === 0}
               loadingMore={loadingMore}
@@ -1805,6 +1812,7 @@ export default function MailPage() {
             invalidateMessages();
             setThreadRefreshKey((k) => k + 1);
           }}
+          onRestoreQueued={restoreQueued}
           onQuickReply={openQuickReply}
           onDelete={deleteMessage}
           onToggleStar={toggleStar}

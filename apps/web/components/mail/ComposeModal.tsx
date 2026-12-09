@@ -273,6 +273,13 @@ export default function ComposeModal({
   // composer must then not re-derive To/Cc/Subject, nor the thread it replies
   // to, from whatever message the host has open: reply to B, navigate to C,
   // Outbox > Edit, and the text written for B would leave addressed to C.
+  //
+  // HAZARD: this reads "the caller supplied recipients" and treats it as "this
+  // message is already complete". Today those coincide — the only caller that
+  // supplies recipients for a reply is a restore. A future caller wanting
+  // "reply to this message, but pre-addressed to X" would silently lose the
+  // derived Cc, the "Re:" subject and the thread id. If that caller appears,
+  // key this on `initialBodyIsFinal` (which every restore sets) instead.
   const callerAddressed = initialTo !== undefined;
 
   // Sends go through the Outbox, so the message is durable before the panel
@@ -471,6 +478,13 @@ export default function ComposeModal({
   // ── Signature injection state ─────────────────────────────────────────────
   const sigInserted = useRef(false);
 
+  // Content the open-effect wanted to put in the editor before the editor
+  // existed. TipTap is created with immediatelyRender:false, so on a fresh
+  // mount `editor` is null for the first render and the open-effect's
+  // setContent is a no-op — which silently dropped every restored body handed
+  // to a composer that mounts on open, such as the thread's inline reply.
+  const pendingContent = useRef<string | null>(null);
+
   // ── Draft auto-save state ─────────────────────────────────────────────────
   const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
   const [draftStatus, setDraftStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
@@ -542,8 +556,21 @@ export default function ComposeModal({
   useEffect(() => {
     if (!open) {
       sigInserted.current = false;
+      // Nothing parked survives a close: the next open seeds its own content.
+      pendingContent.current = null;
       return;
     }
+    // Applies now when the editor exists, otherwise leaves the content for the
+    // editor-keyed effect below to apply the moment it does.
+    const applyContent = (html: string) => {
+      if (editor) {
+        editor.commands.setContent(html);
+        pendingContent.current = null;
+        return;
+      }
+      pendingContent.current = html;
+    };
+
     setError(null);
     setInvalidField(null);
     sendingRef.current = false;
@@ -564,13 +591,13 @@ export default function ComposeModal({
         setBcc(initialBcc ?? []);
         setSubject(initialSubject ?? '');
         setShowCcBcc((initialCc?.length ?? 0) > 0 || (initialBcc?.length ?? 0) > 0);
-        editor?.commands.setContent(initialBody || '<p></p>');
+        applyContent(initialBody || '<p></p>');
         return;
       }
       setTo([]); setCc([]); setBcc([]);
       setSubject('');
       setShowCcBcc(false);
-      editor?.commands.setContent('<p></p>');
+      applyContent('<p></p>');
       setTimeout(() => editor?.commands.focus(), 50);
       return;
     }
@@ -627,11 +654,26 @@ export default function ComposeModal({
     // A carried-over draft (e.g. typed in the mini-composer before expanding to
     // the full editor) seeds the content here; otherwise replies/forwards start
     // blank — the quoted original is appended separately at send time.
-    editor?.commands.setContent(initialBody || '<p></p>');
+    applyContent(initialBody || '<p></p>');
     if (mode !== 'forward') {
       setTimeout(() => editor?.commands.focus(), 50);
     }
   }, [open, mode, originalMessage, user?.email, initialBody]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Deferred initial content ───────────────────────────────────────────────
+  // The effect above runs before TipTap has built the editor on a fresh mount,
+  // so the content it wanted is parked in a ref and applied here, once, as soon
+  // as the instance appears. Declared between the open-effect and the signature
+  // effect so the signature is appended to the restored body rather than
+  // replacing an editor that only looks empty.
+  //
+  // `pendingContent` is cleared on application and is only ever set by the
+  // open-effect, so this can never fire again over what the user has typed.
+  useEffect(() => {
+    if (!editor || pendingContent.current === null) return;
+    editor.commands.setContent(pendingContent.current);
+    pendingContent.current = null;
+  }, [editor]);
 
   // ── Signature injection ────────────────────────────────────────────────────
   // `editor` is in the dep array so this effect re-runs automatically when

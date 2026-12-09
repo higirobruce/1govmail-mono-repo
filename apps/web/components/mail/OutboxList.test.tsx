@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import { toast } from 'sonner';
 import type { QueuedSend } from '@/lib/offline/provider';
 
+vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 const retrySend = vi.fn();
 const discardSend = vi.fn();
 let sends: QueuedSend[] = [];
@@ -28,6 +30,7 @@ function make(over: Partial<QueuedSend> & { id: string }, to = ['a@x.gov.rw'], s
 }
 
 beforeEach(() => {
+  vi.mocked(toast.error).mockClear();
   retrySend.mockReset().mockResolvedValue(undefined);
   discardSend.mockReset().mockResolvedValue(undefined);
   sends = [];
@@ -105,8 +108,42 @@ describe('OutboxList', () => {
     const onEdit = vi.fn();
     render(<OutboxList onEdit={onEdit} />);
     fireEvent.click(screen.getByRole('button', { name: /edit/i }));
-    expect(onEdit).toHaveBeenCalledWith(sends[0].payload);
-    await waitFor(() => expect(discardSend).toHaveBeenCalledWith(sends[0].id));
+    await waitFor(() => expect(onEdit).toHaveBeenCalledWith(sends[0].payload));
+    expect(discardSend).toHaveBeenCalledWith(sends[0].id);
+  });
+
+  it('Edit does not hand over, and says so, when the discard fails', async () => {
+    sends = [make({ id: 'e' })];
+    discardSend.mockRejectedValue(new Error('db locked'));
+    const onEdit = vi.fn();
+    render(<OutboxList onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not open this for editing', expect.anything()));
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it('Edit hands over only after the discard has settled', async () => {
+    sends = [make({ id: 'e' })];
+    let release!: () => void;
+    discardSend.mockReturnValue(new Promise<void>((r) => { release = r; }));
+    const onEdit = vi.fn();
+    render(<OutboxList onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    expect(onEdit).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(onEdit).toHaveBeenCalledWith(sends[0].payload));
+  });
+
+  it('Edit on a row that has just vanished does nothing', () => {
+    sends = [make({ id: 'e' })];
+    const onEdit = vi.fn();
+    const { rerender } = render(<OutboxList onEdit={onEdit} />);
+    const btn = screen.getByRole('button', { name: /edit/i });
+    sends = [];
+    rerender(<OutboxList onEdit={onEdit} />);
+    fireEvent.click(btn);
+    expect(discardSend).not.toHaveBeenCalled();
+    expect(onEdit).not.toHaveBeenCalled();
   });
 
   it('renders an empty state when there is nothing queued', () => {

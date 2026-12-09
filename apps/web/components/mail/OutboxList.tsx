@@ -3,6 +3,7 @@
 import { useRef, useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { Loader2, AlertTriangle, Send } from 'lucide-react';
+import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { useOffline, type QueuedSend } from '@/lib/offline/provider';
@@ -52,9 +53,18 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
   };
 
   const edit = async (send: QueuedSend) => {
-    // The composer becomes the live copy; the queued op must go with it.
+    // A queued op and an editable copy of the same message must never coexist,
+    // or Send delivers it twice. Discard first; hand over only once it is gone.
+    if (!liveIds.current.has(send.id)) return;
+    try {
+      await discardSend(send.id);
+    } catch {
+      toast.error('Could not open this for editing', {
+        description: 'The message is still in your Outbox.',
+      });
+      return;
+    }
     onEdit(send.payload);
-    await discard(send.id);
   };
 
   if (sends.length === 0) {

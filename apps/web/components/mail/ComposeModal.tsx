@@ -1280,7 +1280,9 @@ export default function ComposeModal({
 
           {/* ── Body area ── */}
           <div className="flex-1 min-h-0 overflow-y-auto">
-            <div className="px-5 py-4 flex flex-col">
+            <div className="@container px-5 py-4">
+            <div className="grid grid-cols-1 @[760px]:grid-cols-[1fr_320px] gap-3">
+            <div className="min-w-0 flex flex-col">
 
               {/* Rich-text toolbar */}
               <div className="flex items-center gap-0.5 pb-2 mb-2 border-b border-border-faint flex-wrap">
@@ -1510,6 +1512,19 @@ export default function ComposeModal({
                   </div>
                 )}
                 <EditorContent editor={editor} />
+              </div>
+
+              {/* Quoted original */}
+              {sanitizedQuoteHtml && (
+                <>
+                  <Separator className="my-4 bg-border-faint" />
+                  <div
+                    className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
+                    dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
+                  />
+                </>
+              )}
+            </div>
 
                 {aiEnabled && (
                   <aside
@@ -1517,9 +1532,9 @@ export default function ComposeModal({
                     className={cn(
                       'rounded-xl border border-border bg-card shadow-xl',
                       // Phone: bottom sheet pinned to the viewport so the draft stays
-                      // visible above it. ≥sm: floating panel beside the editor.
+                      // visible above it. Container ≥760px: a grid column beside the draft.
                       'fixed inset-x-0 bottom-0 max-h-[45vh] z-30 rounded-b-none',
-                      'sm:absolute sm:top-2 sm:right-2 sm:bottom-auto sm:inset-x-auto sm:w-[340px] sm:max-h-[60vh] sm:rounded-b-xl',
+                      '@[760px]:static @[760px]:max-h-none @[760px]:rounded-xl @[760px]:z-auto',
                       'flex flex-col overflow-hidden',
                       'transition-all duration-200 ease-out',
                       rewriteOpen
@@ -1679,18 +1694,7 @@ export default function ComposeModal({
                     </div>
                   </aside>
                 )}
-              </div>
-
-              {/* Quoted original */}
-              {sanitizedQuoteHtml && (
-                <>
-                  <Separator className="my-4 bg-border-faint" />
-                  <div
-                    className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
-                    dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
-                  />
-                </>
-              )}
+            </div>
             </div>
           </div>
 

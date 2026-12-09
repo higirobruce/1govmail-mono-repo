@@ -210,8 +210,6 @@ describe('ComposeModal on phone widths', () => {
     expect(aside).toBeTruthy();
     expect(aside.className).toContain('inset-x-0');
     expect(aside.className).toContain('bottom-0');
-    expect(aside.className).toContain('sm:w-[340px]');
-    expect(aside.className).toContain('sm:inset-x-auto');
   });
 
   it('hides the minimise control below sm', () => {
@@ -219,6 +217,58 @@ describe('ComposeModal on phone widths', () => {
     const minimise = screen.getByTitle('Minimise');
     expect(minimise.className).toContain('hidden');
     expect(minimise.className).toContain('sm:inline-flex');
+  });
+});
+
+describe('ComposeModal container split', () => {
+  const aside = (c: HTMLElement) => c.querySelector('aside') as HTMLElement;
+
+  it('declares a container on the composer body', () => {
+    const { container } = renderCompose();
+    const host = container.querySelector('.\\@container') as HTMLElement;
+    expect(host).toBeTruthy();
+    // the query host sits inside the modal padding and holds the toolbar
+    expect(host.className).toContain('px-5');
+    expect(host.contains(aside(container))).toBe(true);
+  });
+
+  it('lays the draft and the AI panel out as two columns above 760px', () => {
+    const { container } = renderCompose();
+    const grid = aside(container).parentElement as HTMLElement;
+    expect(grid.className).toContain('grid');
+    expect(grid.className).toContain('grid-cols-1');
+    expect(grid.className).toContain('@[760px]:grid-cols-[1fr_320px]');
+    expect(grid.className).toContain('gap-3');
+    // draft column first, aside second
+    expect(grid.children.length).toBe(2);
+    expect(grid.children[1]).toBe(aside(container));
+    expect(grid.children[0].querySelector('.ProseMirror, [data-testid], select')).toBeTruthy();
+  });
+
+  it('no longer positions the AI panel as an overlay over the editor', () => {
+    const { container } = renderCompose();
+    const cls = aside(container).className;
+    expect(cls).not.toContain('sm:absolute');
+    expect(cls).not.toContain('sm:w-[340px]');
+    expect(cls).not.toContain('sm:max-h-[60vh]');
+  });
+
+  it('keeps the bottom sheet as default and returns to the flow above the threshold', () => {
+    const { container } = renderCompose();
+    const cls = aside(container).className;
+    expect(cls).toContain('fixed inset-x-0 bottom-0');
+    expect(cls).toContain('@[760px]:static');
+    expect(cls).toContain('@[760px]:max-h-none');
+    expect(cls).toContain('@[760px]:rounded-xl');
+  });
+
+  it('keeps the hidden state and aria-hidden binding while closed', () => {
+    const { container } = renderCompose();
+    const a = aside(container);
+    expect(a.getAttribute('aria-hidden')).toBe('true');
+    expect(a.className).toContain('translate-x-[120%]');
+    expect(a.className).toContain('opacity-0');
+    expect(a.className).toContain('pointer-events-none');
   });
 });
 

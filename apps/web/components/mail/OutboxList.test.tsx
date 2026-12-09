@@ -177,6 +177,18 @@ describe('OutboxList', () => {
     expect(onEdit).toHaveBeenCalledTimes(1);
   });
 
+  it('a repeat Retry in the same tick calls retrySend once', async () => {
+    sends = [make({ id: 'f' })];
+    let release!: () => void;
+    retrySend.mockReturnValue(new Promise<void>((r) => { release = r; }));
+    render(<OutboxList onEdit={vi.fn()} />);
+    const handler = captureHandler(screen.getByRole('button', { name: /retry/i }));
+    await act(async () => { handler(); handler(); });
+    await act(async () => { release(); });
+    expect(retrySend).toHaveBeenCalledTimes(1);
+    expect(retrySend).toHaveBeenCalledWith('f');
+  });
+
   it('Discard says so when it fails', async () => {
     sends = [make({ id: 'x' })];
     discardSend.mockRejectedValue(new Error('db locked'));

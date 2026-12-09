@@ -31,14 +31,19 @@ export default function OutboxList({ onEdit }: { onEdit: (payload: MailSendPaylo
   const liveIds = useRef<Set<string>>(new Set());
   liveIds.current = new Set(sends.map((s) => s.id));
 
+  // Synchronous twin of `retrying`, for the same reason as `editingIds`.
+  const retryingIds = useRef<Set<string>>(new Set());
+
   const retry = async (id: string) => {
-    if (!liveIds.current.has(id)) return;
+    if (!liveIds.current.has(id) || retryingIds.current.has(id)) return;
+    retryingIds.current.add(id);
     setRetrying((prev) => new Set(prev).add(id));
     try {
       await retrySend(id);
     } catch {
       // The row keeps showing its own status; nothing local claims progress.
     } finally {
+      retryingIds.current.delete(id);
       setRetrying((prev) => {
         const next = new Set(prev);
         next.delete(id);

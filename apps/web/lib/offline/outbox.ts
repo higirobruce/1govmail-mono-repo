@@ -117,13 +117,20 @@ export class Outbox {
   }
 
   /** Put a failed op back in the queue by hand. Resetting attempts is
-   *  required: with maxAttempts 1 a retry would otherwise fail instantly. */
+   *  required: with maxAttempts 1 a retry would otherwise fail instantly.
+   *  Only a failed op is touched: resetting a running or pending one would let
+   *  the runner claim it again and deliver it twice. The read and write share
+   *  a transaction so another tab cannot slip in between them. */
   async retry(id: string): Promise<void> {
-    await this.db.outbox.update(id, {
-      status: 'pending',
-      attempts: 0,
-      scheduledAt: this.now(),
-      lastError: undefined,
+    await this.db.transaction('rw', this.db.outbox, async () => {
+      const op = await this.db.outbox.get(id);
+      if (!op || op.status !== 'failed') return;
+      await this.db.outbox.update(id, {
+        status: 'pending',
+        attempts: 0,
+        scheduledAt: this.now(),
+        lastError: undefined,
+      });
     });
   }
 

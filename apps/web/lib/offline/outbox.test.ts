@@ -327,6 +327,39 @@ describe('Outbox scheduling, retention and retry', () => {
     expect(op!.lastError).toBeUndefined();
   });
 
+  it('retry leaves a running op untouched', async () => {
+    const clock = fixedClock(1_000_000);
+    const ob = new Outbox(db, { now: clock.now, randomId: counterId() });
+    const id = await ob.enqueue('mail.send', {}, { maxAttempts: 3 });
+    await ob.markRunning(id);
+    const before = await ob.get(id);
+    expect(before!.status).toBe('running');
+
+    clock.advance(60_000);
+    await ob.retry(id);
+
+    expect(await ob.get(id)).toEqual(before);
+  });
+
+  it('retry leaves a pending op untouched', async () => {
+    const clock = fixedClock(1_000_000);
+    const ob = new Outbox(db, { now: clock.now, randomId: counterId() });
+    const id = await ob.enqueue('mail.send', {}, { notBefore: 1_005_000 });
+    const before = await ob.get(id);
+
+    clock.advance(60_000);
+    await ob.retry(id);
+
+    expect(await ob.get(id)).toEqual(before);
+    expect((await ob.get(id))!.scheduledAt).toBe(1_005_000);
+  });
+
+  it('retry on a missing id does nothing and does not throw', async () => {
+    const ob = new Outbox(db, { now: fixedClock(1).now, randomId: counterId() });
+    await expect(ob.retry('nope')).resolves.toBeUndefined();
+    expect(await ob.get('nope')).toBeUndefined();
+  });
+
   it('isUserVisible hides an undue first attempt but shows one waiting on backoff', () => {
     const now = 1_000_000;
     const base: OutboxOp = {

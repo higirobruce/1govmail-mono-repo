@@ -1,0 +1,126 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, within, fireEvent, waitFor } from '@testing-library/react';
+import type { QueuedSend } from '@/lib/offline/provider';
+
+const retrySend = vi.fn();
+const discardSend = vi.fn();
+let sends: QueuedSend[] = [];
+
+vi.mock('@/lib/offline/provider', () => ({
+  useOffline: () => ({ sends, retrySend, discardSend }),
+}));
+
+import OutboxList, { OUTBOX_VIEW_ID } from './OutboxList';
+
+function make(over: Partial<QueuedSend> & { id: string }, to = ['a@x.gov.rw'], subject = 'Hello'): QueuedSend {
+  return {
+    status: 'failed',
+    lastError: 'Session expired — sign in and retry',
+    createdAt: Date.now() - 60_000,
+    payload: {
+      message: { to, subject, body: '<p>hi</p>' },
+      attachments: [],
+      savedDraftId: null,
+      compose: { mode: 'new' },
+    },
+    ...over,
+  };
+}
+
+beforeEach(() => {
+  retrySend.mockReset().mockResolvedValue(undefined);
+  discardSend.mockReset().mockResolvedValue(undefined);
+  sends = [];
+});
+
+describe('OutboxList', () => {
+  it('exports a sentinel that is not a folder id', () => {
+    expect(OUTBOX_VIEW_ID).toBe('__outbox__');
+  });
+
+  it('shows one row per queued send, newest first, naming the addressee', () => {
+    sends = [
+      make({ id: 'new' }, ['alice@x.gov.rw', 'bob@x.gov.rw'], 'Newest subject'),
+      make({ id: 'old' }, ['carol@x.gov.rw'], 'Oldest subject'),
+    ];
+    render(<OutboxList onEdit={vi.fn()} />);
+    const rows = screen.getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(within(rows[0]).getByText(/alice@x\.gov\.rw, bob@x\.gov\.rw/)).toBeTruthy();
+    expect(within(rows[0]).getByText('Newest subject')).toBeTruthy();
+    expect(within(rows[1]).getByText(/carol@x\.gov\.rw/)).toBeTruthy();
+  });
+
+  it('shows the failure reason on a failed row', () => {
+    sends = [make({ id: '1' })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    expect(screen.getByText('Session expired — sign in and retry')).toBeTruthy();
+  });
+
+  it('labels a due-but-unsent row as sending rather than failed', () => {
+    sends = [make({ id: '1', status: 'pending', lastError: undefined }), make({ id: '2', status: 'running', lastError: undefined })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    expect(screen.getAllByText('Sending…')).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /retry/i })).toBeNull();
+  });
+
+  it('Retry calls retrySend with the op id, on failed rows only', async () => {
+    sends = [make({ id: 'p', status: 'pending', lastError: undefined }), make({ id: 'f' })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    const retries = screen.getAllByRole('button', { name: /retry/i });
+    expect(retries).toHaveLength(1);
+    fireEvent.click(retries[0]);
+    expect(retrySend).toHaveBeenCalledWith('f');
+    await waitFor(() => expect((retries[0] as HTMLButtonElement).disabled).toBe(false));
+  });
+
+  it('Retry on a row that has just vanished does nothing', () => {
+    sends = [make({ id: 'f' })];
+    const { rerender } = render(<OutboxList onEdit={vi.fn()} />);
+    const btn = screen.getByRole('button', { name: /retry/i });
+    sends = [];
+    rerender(<OutboxList onEdit={vi.fn()} />);
+    fireEvent.click(btn);
+    expect(retrySend).not.toHaveBeenCalled();
+    expect(screen.queryByText('Session expired — sign in and retry')).toBeNull();
+  });
+
+  it('re-enables Retry after a no-op retry instead of claiming progress', async () => {
+    sends = [make({ id: 'f' })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }));
+    await waitFor(() => expect((screen.getByRole('button', { name: /retry/i }) as HTMLButtonElement).disabled).toBe(false));
+    expect(screen.getByText('Session expired — sign in and retry')).toBeTruthy();
+  });
+
+  it('Discard calls discardSend with the op id', async () => {
+    sends = [make({ id: 'x' })];
+    render(<OutboxList onEdit={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: /discard/i }));
+    await waitFor(() => expect(discardSend).toHaveBeenCalledWith('x'));
+  });
+
+  it('Edit hands the payload to onEdit and discards the op', async () => {
+    sends = [make({ id: 'e' }, ['z@x.gov.rw'], 'Fix me')];
+    const onEdit = vi.fn();
+    render(<OutboxList onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    expect(onEdit).toHaveBeenCalledWith(sends[0].payload);
+    await waitFor(() => expect(discardSend).toHaveBeenCalledWith(sends[0].id));
+  });
+
+  it('renders an empty state when there is nothing queued', () => {
+    render(<OutboxList onEdit={vi.fn()} />);
+    expect(screen.getByText(/messages you send that are waiting or failed appear here/i)).toBeTruthy();
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0);
+  });
+
+  it('offers no checkbox, star or context menu', () => {
+    sends = [make({ id: '1' })];
+    const { container } = render(<OutboxList onEdit={vi.fn()} />);
+    expect(container.querySelector('input[type=checkbox]')).toBeNull();
+    expect(container.querySelector('[role=checkbox]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /star/i })).toBeNull();
+    expect(container.querySelector('[draggable]')).toBeNull();
+  });
+});

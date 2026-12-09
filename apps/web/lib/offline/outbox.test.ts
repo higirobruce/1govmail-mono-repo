@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OfflineDB } from './db';
-import { Outbox } from './outbox';
+import { Outbox, isUserVisible } from './outbox';
+import type { OutboxOp } from './db';
 
 function fixedClock(start = 1_000_000) {
   let t = start;
@@ -261,5 +262,94 @@ describe('Outbox', () => {
     await ob.enqueue('b', {});
     await ob.clear();
     expect(await ob.list()).toEqual([]);
+  });
+});
+
+describe('Outbox scheduling, retention and retry', () => {
+  let db: OfflineDB;
+
+  beforeEach(async () => {
+    db = new OfflineDB(`outbox-sched-${crypto.randomUUID()}`);
+    await db.open();
+  });
+
+  afterEach(async () => {
+    db.close();
+  });
+
+  it('enqueue honours notBefore as scheduledAt', async () => {
+    const clock = fixedClock(1_000_000);
+    const ob = new Outbox(db, { now: clock.now, randomId: counterId() });
+
+    const id = await ob.enqueue('mail.send', {}, { notBefore: 1_005_000 });
+    const op = await ob.get(id);
+
+    expect(op!.createdAt).toBe(1_000_000);
+    expect(op!.scheduledAt).toBe(1_005_000);
+  });
+
+  it('peekReady does not return an op before notBefore, and does after', async () => {
+    const clock = fixedClock(1_000_000);
+    const ob = new Outbox(db, { now: clock.now, randomId: counterId() });
+
+    const id = await ob.enqueue('mail.send', {}, { notBefore: 1_005_000 });
+    expect(await ob.peekReady()).toEqual([]);
+
+    clock.set(1_005_000);
+    const ready = await ob.peekReady();
+    expect(ready.map((o) => o.id)).toEqual([id]);
+  });
+
+  it('enqueue stores retainOnFailure when asked and leaves it undefined otherwise', async () => {
+    const ob = new Outbox(db, { now: fixedClock().now, randomId: counterId() });
+
+    const kept = await ob.enqueue('mail.send', {}, { retainOnFailure: true });
+    const plain = await ob.enqueue('mail.move', {});
+
+    expect((await ob.get(kept))!.retainOnFailure).toBe(true);
+    expect((await ob.get(plain))!.retainOnFailure).toBeUndefined();
+  });
+
+  it('retry resets a failed op to pending with attempts 0 and no lastError', async () => {
+    const clock = fixedClock(1_000_000);
+    const ob = new Outbox(db, { now: clock.now, randomId: counterId() });
+
+    const id = await ob.enqueue('mail.send', {}, { maxAttempts: 1 });
+    await ob.markFailed(id, new Error('boom'));
+    const failed = await ob.get(id);
+    expect(failed).toMatchObject({ status: 'failed', attempts: 1, lastError: 'boom' });
+
+    clock.advance(60_000);
+    await ob.retry(id);
+
+    const op = await ob.get(id);
+    expect(op).toMatchObject({ status: 'pending', attempts: 0, scheduledAt: 1_060_000 });
+    expect(op!.lastError).toBeUndefined();
+  });
+
+  it('isUserVisible hides an undue first attempt but shows one waiting on backoff', () => {
+    const now = 1_000_000;
+    const base: OutboxOp = {
+      id: 'x',
+      kind: 'k',
+      payload: {},
+      status: 'pending',
+      attempts: 0,
+      maxAttempts: 5,
+      createdAt: now,
+      scheduledAt: now,
+    };
+    expect(isUserVisible({ ...base, attempts: 0, scheduledAt: now + 5_000 }, now)).toBe(false);
+    expect(isUserVisible({ ...base, attempts: 1, scheduledAt: now + 5_000 }, now)).toBe(true);
+    expect(isUserVisible({ ...base, attempts: 0, scheduledAt: now }, now)).toBe(true);
+  });
+
+  it('a past-due pending op is returned by peekReady after a fresh Outbox is constructed over the same db', async () => {
+    const first = new Outbox(db, { now: fixedClock(1_000_000).now, randomId: counterId() });
+    const id = await first.enqueue('mail.send', {}, { notBefore: 1_005_000 });
+
+    const later = new Outbox(db, { now: fixedClock(1_060_000).now, randomId: counterId('b') });
+    const ready = await later.peekReady();
+    expect(ready.map((o) => o.id)).toEqual([id]);
   });
 });

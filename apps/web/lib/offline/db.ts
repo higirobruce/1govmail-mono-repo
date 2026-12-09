@@ -13,6 +13,8 @@ export interface OutboxOp {
   createdAt: number;
   scheduledAt: number;
   idempotencyKey?: string;
+  /** Not indexed: no Dexie version bump needed. */
+  retainOnFailure?: boolean;
 }
 
 export interface CachedFolderPage {

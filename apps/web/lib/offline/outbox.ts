@@ -4,6 +4,17 @@ import { uuid } from '../uuid';
 export interface EnqueueOptions {
   maxAttempts?: number;
   idempotencyKey?: string;
+  /** Absolute ms. Becomes scheduledAt. Defaults to now(). */
+  notBefore?: number;
+  /** When true, reconcile() leaves the row in place after it fails. */
+  retainOnFailure?: boolean;
+}
+
+/** An op the user should be told about: everything except a first attempt
+ *  that has not come due yet (the compose undo window). An op waiting on
+ *  retry backoff has attempts > 0 and stays visible. */
+export function isUserVisible(op: OutboxOp, now: number): boolean {
+  return !(op.attempts === 0 && op.scheduledAt > now);
 }
 
 export interface OutboxDeps {
@@ -54,8 +65,9 @@ export class Outbox {
       attempts: 0,
       maxAttempts,
       createdAt: ts,
-      scheduledAt: ts,
+      scheduledAt: opts.notBefore ?? ts,
       idempotencyKey,
+      retainOnFailure: opts.retainOnFailure,
     };
     await this.db.outbox.add(op);
     return op.id;
@@ -101,6 +113,17 @@ export class Outbox {
       attempts,
       lastError: message,
       scheduledAt: this.now() + exp + jitter,
+    });
+  }
+
+  /** Put a failed op back in the queue by hand. Resetting attempts is
+   *  required: with maxAttempts 1 a retry would otherwise fail instantly. */
+  async retry(id: string): Promise<void> {
+    await this.db.outbox.update(id, {
+      status: 'pending',
+      attempts: 0,
+      scheduledAt: this.now(),
+      lastError: undefined,
     });
   }
 

@@ -116,8 +116,13 @@ interface Props {
   /** Hand a cancelled send back to the page's own composer. The inline composer
    *  cannot take it: it renders only while its target is the open thread, and
    *  the undo window outlives navigating away — restoring into a composer that
-   *  does not render would destroy the only remaining copy of the message. */
-  onRestoreQueued?: (payload: MailSendPayload) => void;
+   *  does not render would destroy the only remaining copy of the message.
+   *
+   *  REQUIRED, deliberately. ComposeModal calls this as `onRestoreQueued?.()`,
+   *  so a host that omitted it would compile clean and silently lose every
+   *  undone inline reply: the send is cancelled and nothing takes the message.
+   *  Keeping it required turns that into a compile error. */
+  onRestoreQueued: (payload: MailSendPayload) => void;
   /** Triggered by the thread toolbar's Quick Reply (AI) button. Should open
    *  compose in 'reply' mode and auto-run the suggestReply task. */
   onQuickReply?: (target: any) => void;

@@ -438,11 +438,16 @@ export default function MailPage() {
     [searchResults, suppressQueuedDrafts],
   );
   /**
-   * The one list of rows the user can reach, in whichever mode they are in.
-   * BOTH MailLists and j/k navigation read this single value: when they were
-   * derived separately, j/k walked the raw arrays and would happily open a
-   * draft whose send was already queued — straight back to the duplicate
-   * delivery the suppression exists to prevent. Keep it one expression.
+   * The one list of message rows, in search mode or in a folder. BOTH MailLists
+   * and j/k navigation read this single value: when they were derived
+   * separately, j/k walked the raw arrays and would happily open a draft whose
+   * send was already queued — straight back to the duplicate delivery the
+   * suppression exists to prevent. Keep it one expression.
+   *
+   * It does NOT describe the Outbox view, which renders its own list: while
+   * outboxOpen, j/k still walks the folder rows behind it. Pre-existing, and
+   * not a duplicate-send path (those rows are suppressed), but do not read this
+   * as "whatever is on screen".
    */
   const displayedMessages = isSearchMode ? visibleSearchResults : triageFilteredMessages;
   const searchInputRef = useRef<HTMLInputElement>(null);

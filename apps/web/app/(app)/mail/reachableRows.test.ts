@@ -1,5 +1,8 @@
+// @vitest-environment node
+// Pure fs/regex over the page source — no DOM, and node gives import.meta.url a
+// file:// scheme so the path resolves from THIS file rather than the cwd.
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 
 /**
@@ -17,14 +20,27 @@ import { describe, it, expect } from 'vitest';
  * Asserting it against the source is worth more than asserting nothing: it fails
  * loudly the moment the two are derived separately again.
  */
-// Resolved from the vitest root (apps/web) — jsdom has no file-scheme import.meta.url.
-const src = readFileSync(resolve(process.cwd(), 'app/(app)/mail/page.tsx'), 'utf8');
+const src = readFileSync(fileURLToPath(new URL('./page.tsx', import.meta.url)), 'utf8');
 
+/**
+ * The whole right-hand side of `const <name> = …;` — scanned to the semicolon
+ * at bracket depth 0, so a multi-statement useMemo body is captured in full
+ * rather than truncated at its first statement.
+ */
 function declarationOf(name: string): string | undefined {
-  return src
-    .match(new RegExp(`const ${name} = ([^;]+);`))?.[1]
-    .replace(/\s+/g, ' ')
-    .trim();
+  const prefix = `const ${name} = `;
+  const start = src.indexOf(prefix);
+  if (start === -1) return undefined;
+  const from = start + prefix.length;
+  let depth = 0;
+  let i = from;
+  for (; i < src.length; i++) {
+    const c = src[i];
+    if (c === '(' || c === '[' || c === '{') depth++;
+    else if (c === ')' || c === ']' || c === '}') depth--;
+    else if (c === ';' && depth === 0) break;
+  }
+  return src.slice(from, i).replace(/\s+/g, ' ').trim();
 }
 
 describe('mail page — one list of rows the user can reach', () => {

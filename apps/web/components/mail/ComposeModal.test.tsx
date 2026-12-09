@@ -455,3 +455,48 @@ describe('ComposeModal queues the send', () => {
 afterEach(() => {
   vi.useRealTimers();
 });
+
+describe('ComposeModal sends attachments inline', () => {
+  async function attach(file: File) {
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file] } });
+    });
+  }
+  async function clickSendWithFiles() {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Send/ }));
+    });
+  }
+  const memo = () => new File([new Uint8Array([1, 2, 3])], 'memo.pdf', { type: 'application/pdf' });
+
+  it('never enqueues a send that carries attachments', async () => {
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose });
+    await attach(memo());
+
+    await clickSendWithFiles();
+
+    expect(enqueueSpy).not.toHaveBeenCalled();
+    expect(api.mail.sendWithFiles).toHaveBeenCalledTimes(1);
+    const [message, files] = (api.mail.sendWithFiles as any).mock.calls[0];
+    expect(message).toMatchObject({ to: ['a@b.c'], subject: 'Budget' });
+    expect(files).toHaveLength(1);
+    expect(files[0].name).toBe('memo.pdf');
+    expect(onClose).toHaveBeenCalled();
+  });
+
+  it('keeps the panel open, shows the error and frees Send when the inline send fails', async () => {
+    (api.mail.sendWithFiles as any).mockRejectedValueOnce(new Error('Zimbra timed out'));
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose });
+    await attach(memo());
+
+    await clickSendWithFiles();
+
+    expect(screen.getByText('Zimbra timed out')).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: /^Send/ })).not.toBeDisabled();
+    expect(enqueueSpy).not.toHaveBeenCalled();
+  });
+});

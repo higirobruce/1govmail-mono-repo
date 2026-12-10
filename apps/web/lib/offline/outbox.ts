@@ -120,11 +120,14 @@ export class Outbox {
   }
 
   /**
-   * Claim an op for this runner. Returns the number of rows Dexie updated: 0
-   * means the row was gone by the time we got here — another tab claimed it,
-   * or the user discarded it inside the undo window. The caller MUST treat 0
-   * as "not mine to run": running it anyway is how an undone send still gets
-   * delivered.
+   * Claim an op for this runner. Returns the number of rows Dexie matched, NOT
+   * the number it changed: measured on Dexie 4.4.2, pending->running returns 1
+   * and running->running also returns 1, so only a MISSING row returns 0. This
+   * is an existence check, not a claim check — it catches the row the user
+   * discarded or undid, and it does NOT detect another tab that already has
+   * the row running. The caller MUST treat 0 as "not mine to run": running it
+   * anyway is how an undone send still gets delivered. Cross-tab exclusion
+   * would need a compare-and-swap that refuses anything not 'pending'.
    */
   async markRunning(id: string): Promise<number> {
     return this.db.outbox.update(id, { status: 'running' });

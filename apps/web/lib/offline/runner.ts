@@ -128,10 +128,11 @@ export class Runner {
       return;
     }
     // Claim the row, and believe the claim. peekReady read it a moment ago;
-    // between then and now the user may have hit Undo, or Outbox > Discard,
-    // or another tab may have taken it. Dexie reports 0 updated rows for a row
-    // that is no longer there — running the handler anyway would deliver a
-    // message the user was told was cancelled.
+    // between then and now the user may have hit Undo, or Outbox > Discard.
+    // Dexie reports 0 only for a row that is no longer THERE (see markRunning:
+    // it matches rather than diffs, so a row another tab already set to
+    // 'running' still reports 1). Running the handler on a vanished row would
+    // deliver a message the user was told was cancelled.
     const claimed = await this.outbox.markRunning(op.id);
     if (claimed === 0) {
       this.onChange();

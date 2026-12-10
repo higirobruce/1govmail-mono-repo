@@ -164,6 +164,14 @@ async function pressCmdEnter() {
   });
 }
 
+/** React's own onClick for a button, so a test can fire it twice in one tick
+ *  the way a fast double-click does — before any re-render, and so before
+ *  `disabled` has had a chance to land. `disabled` is never the guard. */
+function captureHandler(btn: HTMLElement): () => unknown {
+  const key = Object.keys(btn).find((k) => k.startsWith('__reactProps'))!;
+  return (btn as unknown as Record<string, { onClick: () => unknown }>)[key].onClick;
+}
+
 /** A promise the test resolves by hand, to hold `enqueue` mid-flight. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -432,6 +440,59 @@ describe('ComposeModal send validation', () => {
 
     expect(screen.getByText('Please add a subject')).toBeInTheDocument();
     expect(api.mail.scheduleMessage).not.toHaveBeenCalled();
+  });
+
+  it('schedules once however many times Schedule is clicked', async () => {
+    // Same class as the double-click bug already fixed for handleSend: the
+    // request is awaited while the panel stays mounted, so two clicks used to
+    // schedule two messages and the server honoured both.
+    const pending = deferred<unknown>();
+    vi.mocked(api.mail.scheduleMessage).mockReturnValueOnce(pending.promise as never);
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget' });
+    fireEvent.click(screen.getByTitle('Schedule send'));
+    const future = new Date(Date.now() + 86_400_000);
+    const local = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, '0')}-${String(future.getDate()).padStart(2, '0')}T10:00`;
+    fireEvent.change(screen.getByLabelText('Schedule at'), { target: { value: local } });
+
+    // `disabled` is not the guard — it only lands on the NEXT render, and a
+    // fast double-click puts both invocations in one tick before that. Call
+    // React's own onClick twice, which is what the browser does.
+    const scheduleBtn = () => screen.getByRole('button', { name: 'Schedule' });
+    const onClick = captureHandler(scheduleBtn());
+    await act(async () => { onClick(); onClick(); });
+
+    expect(api.mail.scheduleMessage).toHaveBeenCalledTimes(1);
+    expect(scheduleBtn()).toBeDisabled();
+    expect(vi.mocked(api.mail.scheduleMessage).mock.calls[0][0]).toMatchObject({
+      to: ['a@b.c'],
+      subject: 'Budget',
+      sendAt: new Date(local).toISOString(),
+    });
+
+    await act(async () => { pending.resolve({}); await pending.promise; });
+  });
+
+  it('re-enables Schedule when the request is refused, so the message is not stranded', async () => {
+    vi.mocked(api.mail.scheduleMessage).mockRejectedValueOnce(new Error('Zimbra said no'));
+    const onClose = vi.fn();
+    renderComposeWith({ initialTo: ['a@b.c'], initialSubject: 'Budget', onClose });
+    fireEvent.click(screen.getByTitle('Schedule send'));
+    const future = new Date(Date.now() + 86_400_000);
+    const local = `${future.getFullYear()}-${String(future.getMonth() + 1).padStart(2, '0')}-${String(future.getDate()).padStart(2, '0')}T10:00`;
+    fireEvent.change(screen.getByLabelText('Schedule at'), { target: { value: local } });
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Schedule' })); });
+
+    expect(screen.getByRole('button', { name: 'Schedule' })).not.toBeDisabled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText('Zimbra said no')).toBeInTheDocument();
+
+    // And a second attempt is allowed through, rather than blocked by a
+    // guard that never came back down.
+    vi.mocked(api.mail.scheduleMessage).mockResolvedValueOnce({} as never);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Schedule' })); });
+    expect(api.mail.scheduleMessage).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalled();
   });
 });
 

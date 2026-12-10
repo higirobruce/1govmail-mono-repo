@@ -1126,6 +1126,11 @@ export default function ComposeModal({
   // Not queued: scheduling is a server-side feature, and the server owns the
   // delivery once it has accepted the request.
   const handleScheduledSend = async () => {
+    // The same re-entrancy guard handleSend uses, for the same reason: the
+    // request is awaited while the panel stays mounted and the button live,
+    // so two clicks schedule two messages. The server accepts both, and
+    // nothing downstream collapses them — two real deliveries.
+    if (sendingRef.current) return;
     const invalid = validateCompose({ to, subject });
     if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     if (!scheduleDateTime) { setError('Please pick a date to schedule'); return; }
@@ -1137,6 +1142,8 @@ export default function ComposeModal({
 
     const currentHtml = editor?.getHTML() ?? '';
     const finalBody = buildHtmlBody(currentHtml, mode, originalMessage);
+    sendingRef.current = true;
+    setSending(true);
     try {
       await api.mail.scheduleMessage({
         sendAt: sendAt.toISOString(),
@@ -1146,10 +1153,16 @@ export default function ComposeModal({
         subject,
         body: finalBody,
       });
+      sendingRef.current = false;
+      setSending(false);
       toast.success(`Message scheduled for ${sendAt.toLocaleString()}`);
       if (savedDraftId) { api.mail.discardDraft(savedDraftId).catch(() => {}); }
       onSent?.(); onClose();
     } catch (err: any) {
+      // Nothing was accepted, so the panel stays open and the button comes
+      // back: this is the only copy of the message.
+      sendingRef.current = false;
+      setSending(false);
       const msg = err.message ?? 'Failed to schedule message';
       setError(msg); toast.error('Schedule failed', { description: msg });
     }
@@ -1738,7 +1751,7 @@ export default function ComposeModal({
                   onChange={setScheduleDateTime}
                   className="flex-1 h-8 text-ui"
                 />
-                <Button size="sm" onClick={handleScheduledSend} disabled={!scheduleDateTime || to.length === 0}
+                <Button size="sm" onClick={handleScheduledSend} disabled={!scheduleDateTime || to.length === 0 || sending}
                   className="h-8 px-3 gap-1.5 bg-primary/90 hover:bg-primary text-primary-foreground">
                   <Calendar className="w-3.5 h-3.5" /> Schedule
                 </Button>

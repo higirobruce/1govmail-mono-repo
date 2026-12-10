@@ -80,7 +80,11 @@ export default function MailPage() {
   // React requires an unconditional, stable hook order every render.
   // The docked AI/Dossier panel width is read from the same store key those
   // panels write, so the reserved padding tracks it.
-  const listResize = useResizable({ key: 'mailList', defaultWidth: 370, min: 280, max: 560, edge: 'right' });
+  // NOTE: 300 applies to FRESH state only. useResizable prefers the width persisted in
+  // ui.store and falls back to defaultWidth, so an existing user keeps their stored 370
+  // (inline replies won't reach the 760px split) until they double-click the seam to reset.
+  // Moving existing users would need a one-time migration of the stored value — not done.
+  const listResize = useResizable({ key: 'mailList', defaultWidth: 300, min: 280, max: 560, edge: 'right' });
   const aiPanelWidth = clampWidth(useUIStore((s) => s.panelWidths['aiPanel']) ?? 420, 320, 640);
 
   const queryClient = useQueryClient();

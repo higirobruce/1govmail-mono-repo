@@ -409,6 +409,8 @@ export default function ComposeModal({
   const [aiAction, setAiAction] = useState<'rewrite' | 'suggest'>('rewrite');
   const [replyIntent, setReplyIntent] = useState<ReplyIntent>('auto');
   const [replyLength, setReplyLength] = useState<ReplyLength>('standard');
+  // The intent/length pills are visibility-only behind this; the default path never needs them.
+  const [aiOptionsOpen, setAiOptionsOpen] = useState(false);
   // Set when the incoming email contains text addressed to the model rather
   // than to the reader. Prompt-level defenses do not hold on small local
   // models, so the reviewer is the control that does — say so plainly.
@@ -1181,7 +1183,7 @@ export default function ComposeModal({
             // phone widths. ≥sm: anchored bottom-right at the 680px compose width.
             minimised
               ? 'h-auto rounded-2xl inset-x-2 bottom-2 w-auto sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[680px]'
-              : 'inset-0 w-auto rounded-none sm:rounded-2xl sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[680px] sm:max-h-[calc(100vh-2rem)]',
+              : 'inset-0 w-auto rounded-none sm:rounded-2xl sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[680px] lg:w-[920px] [@media(min-width:1440px)]:w-[1040px] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-2rem)]',
           ),
     )}>
       {/* ── Header ── */}
@@ -1563,6 +1565,18 @@ export default function ComposeModal({
                       {rewriting && (
                         <Loader2 className="w-3 h-3 animate-spin text-ink-3" />
                       )}
+                      {aiAction === 'suggest' && (
+                        <button
+                          type="button"
+                          onClick={() => setAiOptionsOpen((o) => !o)}
+                          aria-expanded={aiOptionsOpen}
+                          aria-controls="ai-reply-options"
+                          className="inline-flex items-center gap-0.5 text-micro font-normal text-ink-3 hover:text-foreground px-1.5 py-0.5 rounded hover:bg-muted/60 transition-colors"
+                        >
+                          Options
+                          <ChevronDown className={cn('w-3 h-3 transition-transform', aiOptionsOpen && 'rotate-180')} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={closeRewrite}
@@ -1580,8 +1594,8 @@ export default function ComposeModal({
                           can steer what is suggested here. Read every line before inserting it.
                         </div>
                       )}
-                      {aiAction === 'suggest' && (
-                        <div className="space-y-2">
+                      {aiAction === 'suggest' && aiOptionsOpen && (
+                        <div id="ai-reply-options" className="space-y-2">
                           <div>
                             <p className="text-micro font-normal uppercase tracking-[0.06em] text-ink-3 mb-1">Respond with</p>
                             <div className="flex flex-wrap gap-1">

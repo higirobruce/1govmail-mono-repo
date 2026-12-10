@@ -80,6 +80,10 @@ vi.mock('sonner', () => ({
   },
 }));
 vi.mock('@/lib/docExport', () => ({ generateDocPdfBlob: vi.fn() }));
+vi.mock('@/lib/ai/tasks', async (orig) => ({
+  ...(await orig<typeof import('@/lib/ai/tasks')>()),
+  suggestReply: vi.fn(async () => 'A suggested reply'),
+}));
 vi.mock('./DocPickerDialog', () => ({ DocPickerDialog: () => null }));
 // The real picker is a popover + calendar; the schedule tests only care that
 // a value reaches `scheduleDateTime`.
@@ -123,6 +127,7 @@ vi.mock('@/stores/auth.store', () => {
 import ComposeModal, { UNDO_WINDOW_MS } from './ComposeModal';
 import { useAIStore } from '@/stores/ai.store';
 import { api } from '@/lib/api';
+import { suggestReply } from '@/lib/ai/tasks';
 
 type ComposeProps = React.ComponentProps<typeof ComposeModal>;
 
@@ -717,4 +722,70 @@ describe('ComposeModal queues the send', () => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+const tokens = (el: Element) => el.className.split(/\s+/);
+
+describe('ComposeModal width ladder', () => {
+  it('widens the floating modal on laptop and desktop viewports', () => {
+    const { container } = renderCompose();
+    const t = tokens(container.querySelector('.fixed.z-50') as HTMLElement);
+    expect(t).toContain('sm:w-[680px]');
+    expect(t).toContain('lg:w-[920px]');
+    expect(t).toContain('[@media(min-width:1440px)]:w-[1040px]');
+    expect(t).toContain('max-w-[calc(100vw-2rem)]');
+  });
+
+  it('keeps the minimised pill at 680px', () => {
+    const { container } = renderCompose();
+    fireEvent.click(screen.getByTitle('Minimise'));
+    const t = tokens(container.querySelector('.fixed.z-50') as HTMLElement);
+    expect(t).toContain('sm:w-[680px]');
+    expect(t).not.toContain('lg:w-[920px]');
+    expect(t).not.toContain('[@media(min-width:1440px)]:w-[1040px]');
+  });
+});
+
+describe('ComposeModal AI options disclosure', () => {
+  function renderSuggest() {
+    editorStub.deferred = true;
+    return renderComposeWith({
+      mode: 'reply',
+      originalMessage: { id: 'm', subject: 's', fromEmail: 'a@risa.gov.rw', fromName: 'A',
+        toRecipients: [], ccRecipients: [], bccRecipients: [], receivedAt: '2026-12-01T09:00:00.000Z',
+        bodyHtml: '<p>x</p>' } as any,
+      autoSuggestReply: true,
+    });
+  }
+  const toggle = () => screen.getByRole('button', { name: /options/i });
+
+  it('hides the intent and length pills behind a single control by default', async () => {
+    renderSuggest();
+    await waitFor(() => expect(toggle()).toBeTruthy());
+    expect(toggle().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByText('Acknowledge')).toBeNull();
+    expect(screen.queryByText('Brief')).toBeNull();
+  });
+
+  it('reveals the pills when that control is pressed, and hides them again', async () => {
+    renderSuggest();
+    await waitFor(() => expect(toggle()).toBeTruthy());
+    fireEvent.click(toggle());
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Acknowledge')).toBeTruthy();
+    expect(screen.getByText('Brief')).toBeTruthy();
+    fireEvent.click(toggle());
+    expect(screen.queryByText('Acknowledge')).toBeNull();
+  });
+
+  it('still runs a suggestion when an intent pill is chosen after revealing', async () => {
+    renderSuggest();
+    await waitFor(() => expect(toggle()).toBeTruthy());
+    await waitFor(() => expect(suggestReply).toHaveBeenCalled());
+    vi.mocked(suggestReply).mockClear();
+    fireEvent.click(toggle());
+    await act(async () => { fireEvent.click(screen.getByText('Decline')); });
+    await waitFor(() => expect(suggestReply).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(suggestReply).mock.calls[0][2]).toMatchObject({ intent: 'decline', length: 'standard' });
+  });
 });

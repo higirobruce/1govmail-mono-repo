@@ -369,6 +369,8 @@ export default function MailPage() {
     /** Set only when restoring a queued send — see restoreQueued. */
     replyToId?: string;
     bodyIsFinal?: boolean;
+    attachments?: File[];
+    forwarded?: MailSendPayload['forwarded'];
   } | null>(null);
 
   /**
@@ -380,9 +382,17 @@ export default function MailPage() {
    * subject and the body with its quoted original. Handing the composer explicit
    * recipients is what stops it re-deriving all of that from whatever message
    * the reader has open, which would re-address the message to a stranger.
+   *
+   * The attachments come back too. A File survives IndexedDB with its bytes
+   * intact (measured in Chrome 158), so the data was always there — the
+   * restore simply never read it, and the composer's open-effect then reset
+   * both lists to empty. Undoing a memo with a PDF gave back a composer that
+   * looked complete with the file gone.
    */
   const restoreQueued = useCallback((payload: MailSendPayload) => {
     setComposeDraftProps({
+      attachments: payload.attachments,
+      forwarded: payload.forwarded,
       zimbraId: payload.savedDraftId ?? '',
       to: payload.message.to,
       cc: payload.message.cc ?? [],
@@ -1940,6 +1950,8 @@ export default function MailPage() {
         initialBody={composeDraftProps?.body}
         initialReplyToId={composeDraftProps?.replyToId}
         initialBodyIsFinal={composeDraftProps?.bodyIsFinal}
+        initialAttachments={composeDraftProps?.attachments}
+        initialForwarded={composeDraftProps?.forwarded}
         onRestoreQueued={restoreQueued}
       />
 

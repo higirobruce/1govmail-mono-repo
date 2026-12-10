@@ -26,7 +26,12 @@ import {
 import { api, type Doc } from '@/lib/api';
 import { useOffline } from '@/lib/offline/provider';
 import { SendInFlightError } from '@/lib/offline/outbox';
-import { MAIL_SEND_KIND, type MailSendMessage, type MailSendPayload } from '@/lib/offline/mailSend';
+import {
+  MAIL_SEND_KIND,
+  type ForwardedSource,
+  type MailSendMessage,
+  type MailSendPayload,
+} from '@/lib/offline/mailSend';
 import { validateCompose, type ComposeField } from '@/lib/mail/validateCompose';
 import { uuid } from '@/lib/uuid';
 import { sanitizeEmailHtml } from '@/lib/sanitize';
@@ -114,6 +119,13 @@ interface ComposeModalProps {
   /** The thread a restored send belongs to. Preferred over originalMessage's id,
    *  which is whatever the host has open — not necessarily what was replied to. */
   initialReplyToId?: string;
+  /** Files the user had already attached, handed back by a restore. They came
+   *  out of IndexedDB intact (File survives the round trip — measured in
+   *  Chrome 158), so a restored composer really does hold them again. */
+  initialAttachments?: File[];
+  /** Attachments of the message being forwarded, plus the id of that message.
+   *  A restored forward has no originalMessage to re-derive either from. */
+  initialForwarded?: ForwardedSource;
   /** The body is already the finished message: it carries its quoted original
    *  and its signature because it went through a full compose before being
    *  queued. Set when reopening a send that was undone or edited out of the
@@ -263,6 +275,7 @@ export default function ComposeModal({
   open, mode, originalMessage, onClose, onSent,
   initialDraftZimbraId, initialTo, initialCc, initialBcc, initialSubject, initialBody,
   initialReplyToId, initialBodyIsFinal,
+  initialAttachments, initialForwarded,
   autoSuggestReply,
   inline = false,
   onRestoreQueued,
@@ -578,8 +591,11 @@ export default function ComposeModal({
     setInvalidField(null);
     sendingRef.current = false;
     setSending(false);
-    setAttachments([]);
-    setForwardedAttachments([]);
+    // A restore hands these back; everything else opens with none. Resetting
+    // unconditionally is what silently emptied a restored memo of its PDF:
+    // the composer came back looking complete with the file gone.
+    setAttachments(initialAttachments ?? []);
+    setForwardedAttachments(initialForwarded?.parts ?? []);
     setSavedDraftId(initialDraftZimbraId ?? null);
     setDraftStatus('idle');
     setMinimised(false);
@@ -1055,6 +1071,11 @@ export default function ComposeModal({
     // the host happens to have open now. Only a composer that derived its
     // recipients from originalMessage may take its thread id from there too.
     const replyTargetId = initialReplyToId ?? (callerAddressed ? undefined : originalMessage?.id);
+    // Forwarded parts belong to the message they came from. On a restored
+    // forward there is no originalMessage to ask, so the id travelled with
+    // the payload — reading originalMessage!.id there would have thrown.
+    const forwardedMid = initialForwarded?.mid ?? originalMessage?.id;
+    const forwarding = mode === 'forward' && forwardedAttachments.length > 0 && !!forwardedMid;
     const message: MailSendMessage = {
       to,
       ...(cc.length > 0 ? { cc } : {}),
@@ -1063,11 +1084,17 @@ export default function ComposeModal({
       body: finalBody,
       ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: replyTargetId, replyType: 'r' as const } : {}),
       ...(mode === 'forward' ? { replyToId: replyTargetId, replyType: 'w' as const } : {}),
-      ...(mode === 'forward' && forwardedAttachments.length > 0
-        ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: originalMessage!.id, part: a.id })) }
+      ...(forwarding
+        ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: forwardedMid!, part: a.id })) }
         : {}),
     };
-    const payload: MailSendPayload = { message, attachments, savedDraftId, compose: { mode } };
+    const payload: MailSendPayload = {
+      message,
+      attachments,
+      savedDraftId,
+      compose: { mode },
+      ...(forwarding ? { forwarded: { mid: forwardedMid!, parts: forwardedAttachments } } : {}),
+    };
     // A plain string, captured by value, so the failure toast can name the
     // message without reaching back into a component that no longer exists.
     const recipients = to.join(', ');

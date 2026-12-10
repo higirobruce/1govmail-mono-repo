@@ -610,6 +610,98 @@ describe('ComposeModal queues the send', () => {
     });
   });
 
+  it('a restored composer shows its attachments and re-queues the same files', async () => {
+    // The File survived IndexedDB (measured in Chrome 158); the restore just
+    // never read it, and the open-effect then reset the list to empty. The
+    // composer came back looking complete with the file gone.
+    const memo = new File(['%PDF-1.7 budget'], 'budget-memo.pdf', { type: 'application/pdf' });
+    renderComposeWith({
+      initialTo: ['pm@gov.rw'],
+      initialSubject: 'Budget memo',
+      initialBodyIsFinal: true,
+      initialAttachments: [memo],
+    });
+
+    expect(screen.getByText('budget-memo.pdf')).toBeInTheDocument();
+
+    // The button counts them: "Send (+1)", not "Send".
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Send (+1)' }));
+    });
+
+    const queued = enqueueSpy.mock.calls[0][0].payload.attachments;
+    expect(queued).toHaveLength(1);
+    expect(queued[0]).toBe(memo);
+    expect(queued[0].name).toBe('budget-memo.pdf');
+  });
+
+  it('a restored forward keeps its forwarded parts and the message they belong to', async () => {
+    // No originalMessage: the Outbox reopened this long after the reader
+    // moved on. The mid has to come from the payload, and reading
+    // originalMessage!.id here used to throw.
+    renderComposeWith({
+      mode: 'forward',
+      originalMessage: null,
+      initialTo: ['ps@gov.rw'],
+      initialSubject: 'Fwd: Tender',
+      initialBodyIsFinal: true,
+      initialForwarded: {
+        mid: 'msg-original-77',
+        parts: [{ id: '2', filename: 'tender.pdf', mimeType: 'application/pdf', size: 2048 }],
+      },
+    });
+
+    expect(screen.getByText('tender.pdf')).toBeInTheDocument();
+
+    await clickSend();
+
+    const sent = enqueueSpy.mock.calls[0][0].payload;
+    expect(sent.message.forwardedAttachments).toEqual([{ mid: 'msg-original-77', part: '2' }]);
+    // And it survives a SECOND round trip, so undo-edit-undo does not lose it.
+    expect(sent.forwarded).toEqual({
+      mid: 'msg-original-77',
+      parts: [{ id: '2', filename: 'tender.pdf', mimeType: 'application/pdf', size: 2048 }],
+    });
+  });
+
+  it('carries a forward opened from a message, mid and all, into the payload', async () => {
+    renderComposeWith({
+      mode: 'forward',
+      // Complete and uncast on purpose. A partial stub cast `as never` type-checks
+      // fine and then throws inside buildHtmlBody, which reads toRecipients to
+      // build the "---------- Forwarded message ---------" header.
+      originalMessage: {
+        id: 'msg-live-9',
+        subject: 'Tender',
+        fromEmail: 'clerk@gov.rw',
+        fromName: 'Clerk',
+        toRecipients: [{ email: 'me@risa.gov.rw' }],
+        ccRecipients: [],
+        bodyHtml: '<p>the tender</p>',
+        bodyText: 'the tender',
+        receivedAt: '2026-12-01T09:00:00.000Z',
+        attachments: [{ id: '2', filename: 'tender.pdf', mimeType: 'application/pdf', size: 2048 }],
+      },
+    });
+
+    // No initialTo here: supplying one marks the caller as having addressed
+    // the message, which skips the branch that seeds forwardedAttachments
+    // from the original. So the recipient is typed, as a user would.
+    const toInput = screen.getByPlaceholderText('recipients@example.com');
+    await act(async () => {
+      fireEvent.change(toInput, { target: { value: 'ps@gov.rw' } });
+      fireEvent.keyDown(toInput, { key: 'Enter' });
+    });
+    await clickSend();
+
+    const sent = enqueueSpy.mock.calls[0][0].payload;
+    expect(sent.message.forwardedAttachments).toEqual([{ mid: 'msg-live-9', part: '2' }]);
+    expect(sent.forwarded).toEqual({
+      mid: 'msg-live-9',
+      parts: [{ id: '2', filename: 'tender.pdf', mimeType: 'application/pdf', size: 2048 }],
+    });
+  });
+
   it('only closes once the enqueue has resolved', async () => {
     const pending = deferred<string>();
     enqueueSpy.mockReturnValueOnce(pending.promise);

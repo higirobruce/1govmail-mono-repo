@@ -14,6 +14,23 @@ export interface MailSendMessage {
   forwardedAttachments?: Array<{ mid: string; part: string }>;
 }
 
+/** One attachment of the message being forwarded, as the composer shows it.
+ *  `id` is the provider's part id; message.forwardedAttachments carries only
+ *  {mid, part}, which is enough to send but not enough to redraw the chip. */
+export interface ForwardedAttachmentPart {
+  id: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
+/** The forwarded attachments AND the message they hang off. The mid is stored
+ *  because a restored composer has no originalMessage to take it from. */
+export interface ForwardedSource {
+  mid: string;
+  parts: ForwardedAttachmentPart[];
+}
+
 export interface MailSendPayload {
   /** Exactly the object handleSend builds today, verbatim. */
   message: MailSendMessage;
@@ -22,6 +39,9 @@ export interface MailSendPayload {
   savedDraftId: string | null;
   /** Restores a composer on Undo or on Outbox > Edit. */
   compose: { mode: 'new' | 'reply' | 'replyAll' | 'forward' };
+  /** Forward mode only. Carried so a restored composer can redraw the chips
+   *  and re-address the parts without an originalMessage to read them from. */
+  forwarded?: ForwardedSource;
 }
 
 const SESSION_EXPIRED = 'Session expired — sign in and retry';

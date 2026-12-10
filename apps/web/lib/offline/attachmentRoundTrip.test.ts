@@ -10,8 +10,12 @@ describe('attachments through the outbox table', () => {
   // clones via Node's structuredClone, which has no serializer for it and
   // degrades it to `{}` (no name, no bytes). A test written the obvious way
   // therefore reports a false failure - it cost Task 7 a wrong turn. Node's
-  // native File goes through the identical path and round-trips correctly,
-  // like Chrome's native File does into real IndexedDB.
+  // native File goes through the identical path and round-trips correctly.
+  // Chrome's native File into real IndexedDB is measured, not assumed:
+  // Chrome 158, 2026-12-10, write -> close -> reopen fresh (as a reload
+  // would) -> read gave {isFile:true, isBlob:true, ctor:"File",
+  // name:"memo.pdf", type:"application/pdf", size:5, bytes:[1,2,3,4,5]}.
+  // This test guards the plumbing; that measurement covers the browser.
   it('a File survives a write/read cycle through the outbox table', async () => {
     const db = new OfflineDB(`att-${crypto.randomUUID()}`);
     await db.open();

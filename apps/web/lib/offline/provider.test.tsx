@@ -35,7 +35,7 @@ import { api } from '@/lib/api';
 import { OfflineDB, type OutboxOp } from './db';
 import { MAIL_SEND_KIND, type MailSendPayload } from './mailSend';
 import { INTERRUPTED_UNKNOWN_OUTCOME, SendInFlightError } from './outbox';
-import { OfflineProvider, useOffline } from './provider';
+import { OfflineProvider, pruneDeadOpIds, useOffline } from './provider';
 
 const mail = api.mail as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
@@ -485,6 +485,40 @@ describe('OfflineProvider send queue', () => {
     expect(ctx.status).toMatchObject({ pending: 0, failed: 0 });
   });
 
+  it('keeps a queued op its failure callback across repeated reconciles', async () => {
+    // The pruner runs on every tick. An op still sitting in its undo window
+    // has a row, so it must survive every one of them — pruning it would
+    // leave the user with the silence this whole finding is about.
+    mail.send.mockRejectedValue(new Error('boom'));
+    await mount();
+
+    const onFailed = vi.fn();
+    await act(async () => {
+      await ctx.enqueue({
+        kind: MAIL_SEND_KIND,
+        payload: sendPayload(),
+        maxAttempts: 1,
+        retainOnFailure: true,
+        notBefore: Date.now() + 5_000,
+        onFailed,
+      });
+    });
+    await flush();
+
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        window.dispatchEvent(new Event('online'));
+      });
+      await flush();
+    }
+    expect(onFailed).not.toHaveBeenCalled();
+
+    await advance(6_000);
+
+    expect(onFailed).toHaveBeenCalledTimes(1);
+    expect(onFailed.mock.calls[0][0]).toBe('boom');
+  });
+
   it('reports an idle queue and refuses to enqueue when no user is signed in', async () => {
     hoisted.auth.user = null;
     await mount();
@@ -527,6 +561,42 @@ describe('OfflineProvider handler dispatch', () => {
     expect(ctx.status).toMatchObject({ pending: 0, failed: 0 });
     expect(ctx.sends).toHaveLength(0);
     expect(await outboxRows()).toHaveLength(0);
+  });
+});
+
+describe('pruneDeadOpIds', () => {
+  it('drops every registry entry whose op has no row left, and keeps the live one', () => {
+    const noop = () => {};
+    const callbacks = new Map([
+      ['delivered', noop],
+      ['still-queued', noop],
+      ['discarded', noop],
+    ]);
+    const handled = new Set(['delivered', 'still-queued', 'discarded']);
+
+    pruneDeadOpIds(
+      ['delivered', 'still-queued', 'discarded'],
+      new Set(['still-queued']),
+      callbacks,
+      handled,
+    );
+
+    expect([...callbacks.keys()]).toEqual(['still-queued']);
+    expect([...handled]).toEqual(['still-queued']);
+  });
+
+  it('never touches an id outside the candidate list, however dead it looks', () => {
+    // The contract the caller depends on: candidates are snapshotted BEFORE
+    // the queue is read, so an op registered while that read was in flight
+    // has no row in the snapshot and must survive anyway. Pruning it would
+    // throw away the one failure report that op will ever get.
+    const callbacks = new Map([['registered-mid-scan', () => {}]]);
+    const handled = new Set(['registered-mid-scan']);
+
+    pruneDeadOpIds([], new Set(), callbacks, handled);
+
+    expect([...callbacks.keys()]).toEqual(['registered-mid-scan']);
+    expect([...handled]).toEqual(['registered-mid-scan']);
   });
 });
 

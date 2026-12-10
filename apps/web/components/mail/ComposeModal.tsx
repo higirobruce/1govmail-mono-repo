@@ -1068,6 +1068,9 @@ export default function ComposeModal({
         : {}),
     };
     const payload: MailSendPayload = { message, attachments, savedDraftId, compose: { mode } };
+    // A plain string, captured by value, so the failure toast can name the
+    // message without reaching back into a component that no longer exists.
+    const recipients = to.join(', ');
 
     // Fresh per send: keying this on savedDraftId would make a second send
     // from the same draft dedupe into the first and vanish silently.
@@ -1084,6 +1087,20 @@ export default function ComposeModal({
         maxAttempts: 1,
         retainOnFailure: true,
         notBefore: Date.now() + UNDO_WINDOW_MS,
+        // A failed send was the only queued op that told the user nothing:
+        // "Sending in 5 seconds…", then silence, and a red 1 on a sidebar
+        // row that had only just appeared. A message someone believes they
+        // sent and which silently did not is worse than an error.
+        //
+        // This lives in the provider's ref map and outlives this component —
+        // the panel is already closed by the time it can fire. So it closes
+        // over nothing that dies with the panel: `toast` is a module import
+        // and `recipients` is a plain string captured by value.
+        onFailed: (errMessage) => {
+          toast.error(`Not sent to ${recipients}`, {
+            description: `${errMessage}. It is waiting in your Outbox — retry, edit or discard it there.`,
+          });
+        },
       });
     } catch (err: unknown) {
       // Nothing is queued, so the panel must stay open — it is the only copy.

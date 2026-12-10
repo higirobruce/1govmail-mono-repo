@@ -130,6 +130,32 @@ function sameDraftIds(a: Set<string>, b: Set<string>): boolean {
 /** Shared so an empty queue keeps a stable identity across reconciles. */
 const NO_DRAFT_IDS: Set<string> = new Set();
 
+/**
+ * Forget the bookkeeping for ops that no longer have a row.
+ *
+ * Nothing removed an onFailed callback when its op SUCCEEDED — the runner
+ * deletes the row without going near either ref. That was harmless while
+ * sends passed no onFailed; now that they do, every delivered message would
+ * leave a closure behind for the rest of a session.
+ *
+ * `candidates` must be snapshotted before the queue is read, so an op
+ * registered while that read was in flight is never a candidate — pruning a
+ * callback that has no row YET would lose the one failure report for it.
+ *
+ * Exported because the refs it prunes are private to the provider and a leak
+ * has no other symptom to assert against.
+ */
+export function pruneDeadOpIds(
+  candidates: Iterable<string>,
+  liveIds: ReadonlySet<string>,
+  ...registries: Array<{ delete(id: string): unknown }>
+): void {
+  for (const id of candidates) {
+    if (liveIds.has(id)) continue;
+    for (const registry of registries) registry.delete(id);
+  }
+}
+
 interface Stack {
   db: OfflineDB;
   outbox: Outbox;
@@ -156,6 +182,11 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
   const onChangeRef = useRef<() => void>(() => {});
 
   const reconcile = useCallback(async () => {
+    // Snapshotted BEFORE the first await: an enqueue that registers its
+    // callback while this scan is in flight must not be pruned by it. Only
+    // ids already known when the scan began are candidates.
+    const prunable = new Set([...onFailedById.current.keys(), ...handledFailedIds.current]);
+
     const stack = stackRef.current;
     if (!stack) {
       setStatus((prev) => {
@@ -197,6 +228,14 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     }
 
     const live = ops.filter((op) => !discardedIds.has(op.id));
+
+    pruneDeadOpIds(
+      prunable,
+      new Set(live.map((op) => op.id)),
+      onFailedById.current,
+      handledFailedIds.current,
+    );
+
     const sendOps = live.filter((op) => op.kind === MAIL_SEND_KIND);
     const now = Date.now();
 

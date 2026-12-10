@@ -585,6 +585,31 @@ describe('ComposeModal queues the send', () => {
     expect(keyA).not.toBe(keyB);
   });
 
+  it('hands the queue a failure report that outlives the closed composer', async () => {
+    // Every other queued op passes an onFailed with a toast; a failed send
+    // used to pass none, so the user saw "Sending in 5 seconds…" and then
+    // silence. The callback lives in the provider's ref map and can only
+    // fire after the panel has gone, so it must close over nothing that
+    // dies with it.
+    const view = renderComposeWith({
+      initialTo: ['pm@gov.rw', 'ps@gov.rw'],
+      initialSubject: 'Budget',
+    });
+    await clickSend();
+
+    const onFailed = enqueueSpy.mock.calls[0][0].onFailed;
+    expect(onFailed).toBeTypeOf('function');
+
+    view.unmount();
+    toastErrorSpy.mockClear();
+    onFailed!('Session expired — sign in and retry', { id: 'op-1' } as never);
+
+    expect(toastErrorSpy).toHaveBeenCalledWith('Not sent to pm@gov.rw, ps@gov.rw', {
+      description:
+        'Session expired — sign in and retry. It is waiting in your Outbox — retry, edit or discard it there.',
+    });
+  });
+
   it('only closes once the enqueue has resolved', async () => {
     const pending = deferred<string>();
     enqueueSpy.mockReturnValueOnce(pending.promise);

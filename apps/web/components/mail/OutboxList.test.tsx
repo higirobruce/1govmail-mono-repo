@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, within, fireEvent, waitFor, act } from '@testing-library/react';
 import { toast } from 'sonner';
 import type { QueuedSend } from '@/lib/offline/provider';
+import { SendInFlightError } from '@/lib/offline/outbox';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 const retrySend = vi.fn();
@@ -195,6 +196,74 @@ describe('OutboxList', () => {
     render(<OutboxList onEdit={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: /discard/i }));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Could not discard this message', expect.anything()));
+  });
+
+  it('offers neither Edit nor Discard on a row the runner has claimed, and says why', () => {
+    sends = [make({ id: 'r', status: 'running', lastError: undefined })];
+    render(<OutboxList onEdit={vi.fn()} />);
+
+    const editBtn = screen.getByRole('button', { name: /edit/i }) as HTMLButtonElement;
+    const discardBtn = screen.getByRole('button', { name: /discard/i }) as HTMLButtonElement;
+    expect(editBtn.disabled).toBe(true);
+    expect(discardBtn.disabled).toBe(true);
+    expect(screen.getByText('Too late to edit or discard — this one is on its way.')).toBeTruthy();
+  });
+
+  it('a click already in flight against a running row reaches neither discardSend nor onEdit', async () => {
+    // The dead button is not the whole guard: a click captured while the row
+    // was still pending must be dropped once the runner has claimed it.
+    sends = [make({ id: 'r', status: 'pending', lastError: undefined })];
+    const onEdit = vi.fn();
+    const { rerender } = render(<OutboxList onEdit={onEdit} />);
+    const staleEdit = captureHandler(screen.getByRole('button', { name: /edit/i }));
+    const staleDiscard = captureHandler(screen.getByRole('button', { name: /discard/i }));
+
+    sends = [make({ id: 'r', status: 'running', lastError: undefined })];
+    rerender(<OutboxList onEdit={onEdit} />);
+
+    await act(async () => { await staleEdit(); });
+    await act(async () => { await staleDiscard(); });
+
+    expect(discardSend).not.toHaveBeenCalled();
+    expect(onEdit).not.toHaveBeenCalled();
+  });
+
+  it('a refusal from the queue is reported as in-flight, not as a failed discard', async () => {
+    // Another tab claimed the row: this tab's own UI still shows it as failed,
+    // so only the queue's refusal can tell the user what happened.
+    sends = [make({ id: 'x' })];
+    discardSend.mockRejectedValue(new SendInFlightError());
+    render(<OutboxList onEdit={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /discard/i }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('This message is already being sent', {
+        description: 'It is too late to cancel. Check Sent to see whether it went out.',
+      }),
+    );
+    expect(toast.error).not.toHaveBeenCalledWith(
+      'Could not discard this message',
+      expect.anything(),
+    );
+  });
+
+  it('Edit reports a queue refusal as in-flight and hands nothing over', async () => {
+    sends = [make({ id: 'e' })];
+    discardSend.mockRejectedValue(new SendInFlightError());
+    const onEdit = vi.fn();
+    render(<OutboxList onEdit={onEdit} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /edit/i }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith('This message is already being sent', {
+        description: 'It is too late to cancel. Check Sent to see whether it went out.',
+      }),
+    );
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(toast.error).not.toHaveBeenCalledWith(
+      'Could not open this for editing',
+      expect.anything(),
+    );
   });
 
   it('falls back to a plain line when a failed row has no error text', () => {

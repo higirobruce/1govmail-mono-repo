@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api, type Doc } from '@/lib/api';
 import { useOffline } from '@/lib/offline/provider';
+import { SendInFlightError } from '@/lib/offline/outbox';
 import { MAIL_SEND_KIND, type MailSendMessage, type MailSendPayload } from '@/lib/offline/mailSend';
 import { validateCompose, type ComposeField } from '@/lib/mail/validateCompose';
 import { uuid } from '@/lib/uuid';
@@ -1102,10 +1103,14 @@ export default function ComposeModal({
     const cancel = async () => {
       try {
         await discardSend(opId);
-      } catch {
+      } catch (err: unknown) {
         // The op is still queued and will go out. Saying so beats handing
         // back a composer whose message is also on its way.
-        toast.error('Could not cancel the send');
+        toast.error(
+          err instanceof SendInFlightError
+            ? 'Too late to undo — this message is already being sent'
+            : 'Could not cancel the send',
+        );
         return;
       }
       onRestoreQueued?.(payload);

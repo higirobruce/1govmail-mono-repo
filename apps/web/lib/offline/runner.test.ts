@@ -87,6 +87,36 @@ describe('Runner', () => {
     expect(await outbox.get(id)).toBeUndefined();
   });
 
+  // The Undo race. peekReady has already handed the op over when the user
+  // cancels it; if the runner claims and runs it anyway, a message the user
+  // was told was cancelled is delivered, and markDone/markFailed afterwards
+  // are silent no-ops on a row that is no longer there.
+  it('does not run an op whose row vanished between the peek and the claim', async () => {
+    const runner = new Runner(outbox, { connectivity: conn, scheduler: sched });
+    const handler = vi.fn(async () => {});
+    runner.register('mail.send', handler);
+
+    const id = await outbox.enqueue(
+      'mail.send',
+      { to: ['pm@gov.rw'] },
+      { maxAttempts: 1, retainOnFailure: true },
+    );
+
+    const realPeek = outbox.peekReady.bind(outbox);
+    vi.spyOn(outbox, 'peekReady').mockImplementation(async (limit?: number) => {
+      const batch = await realPeek(limit);
+      for (const op of batch) await db.outbox.delete(op.id);
+      return batch;
+    });
+
+    await runner.flush();
+
+    expect(handler).not.toHaveBeenCalled();
+    // And nothing was resurrected: no failed row claiming the send went wrong.
+    expect(await outbox.get(id)).toBeUndefined();
+    expect(await outbox.list()).toEqual([]);
+  });
+
   it('dispatches in FIFO order', async () => {
     const runner = new Runner(outbox, { connectivity: conn, scheduler: sched });
     const seen: string[] = [];
@@ -285,6 +315,29 @@ describe('Runner', () => {
     expect((await outbox.list({ status: 'pending' }))[0].lastError).toMatch(/no handler/i);
   });
 
+  it('claims the row and announces it before the handler returns', async () => {
+    const onChange = vi.fn();
+    const runner = new Runner(outbox, { connectivity: conn, scheduler: sched, onChange });
+    let statusDuringSend: string | undefined;
+    let changesBeforeSettle = 0;
+    runner.register('mail.send', async (_p, op) => {
+      statusDuringSend = (await outbox.get(op.id))?.status;
+      changesBeforeSettle = onChange.mock.calls.length;
+    });
+
+    const id = await outbox.enqueue('mail.send', {}, { maxAttempts: 1, retainOnFailure: true });
+    await runner.flush();
+
+    expect(statusDuringSend).toBe('running');
+    // The provider reconciles on onChange. Without a tick at claim time the
+    // Outbox view goes on drawing the row as merely queued for the whole of a
+    // send that can hang for minutes, Edit and Discard live over it.
+    expect(changesBeforeSettle).toBeGreaterThan(0);
+    expect(await outbox.get(id)).toBeUndefined();
+  });
+
+  // Two ticks per op that is claimed (the claim and the outcome); one for an
+  // op with no handler, which is never claimed.
   it('fires onChange after each op transitions', async () => {
     const onChange = vi.fn();
     const runner = new Runner(outbox, { connectivity: conn, scheduler: sched, onChange });
@@ -298,7 +351,7 @@ describe('Runner', () => {
     await outbox.enqueue('mystery', {});
 
     await runner.flush();
-    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenCalledTimes(5);
   });
 
   it('browserConnectivity reflects navigator.onLine and dispatches online/offline events', () => {

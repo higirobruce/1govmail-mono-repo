@@ -34,6 +34,7 @@ vi.mock('@/lib/api', async () => {
 import { api } from '@/lib/api';
 import { OfflineDB, type OutboxOp } from './db';
 import { MAIL_SEND_KIND, type MailSendPayload } from './mailSend';
+import { INTERRUPTED_UNKNOWN_OUTCOME, SendInFlightError } from './outbox';
 import { OfflineProvider, useOffline } from './provider';
 
 const mail = api.mail as unknown as Record<string, ReturnType<typeof vi.fn>>;
@@ -384,6 +385,104 @@ describe('OfflineProvider send queue', () => {
     expect(ctx.queuedDraftIds.size).toBe(0);
     expect(ctx.status.failed).toBe(0);
     expect(await outboxRows()).toHaveLength(0);
+  });
+
+  it('discardSend refuses a send the runner already has out, and says so', async () => {
+    let release!: () => void;
+    mail.send.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = () => resolve();
+        }),
+    );
+    await mount();
+
+    await act(async () => {
+      await ctx.enqueue({
+        kind: MAIL_SEND_KIND,
+        payload: sendPayload({ savedDraftId: 'draft-in-flight' }),
+        maxAttempts: 1,
+        retainOnFailure: true,
+      });
+    });
+    await flush();
+
+    const id = ctx.sends[0].id;
+    expect(ctx.sends[0].status).toBe('running');
+
+    await act(async () => {
+      await expect(ctx.discardSend(id)).rejects.toBeInstanceOf(SendInFlightError);
+    });
+    await flush();
+
+    // The row is untouched, so the runner's own markDone still lands on it.
+    expect(await outboxRows()).toMatchObject([{ id, status: 'running' }]);
+
+    await act(async () => {
+      release();
+    });
+    await flush();
+
+    expect(mail.send).toHaveBeenCalledTimes(1);
+    expect(mail.discardDraft).toHaveBeenCalledWith('draft-in-flight');
+    expect(await outboxRows()).toHaveLength(0);
+    expect(ctx.sends).toHaveLength(0);
+  });
+
+  it('an interrupted send is stranded as failed on the next mount, not re-sent', async () => {
+    // A send left `running` by a tab that died mid-request: this is exactly
+    // what the old recoverRunning handed straight back to the runner.
+    const db = new OfflineDB(`offline-mail-${userId}`);
+    await db.open();
+    await db.outbox.add({
+      id: 'crashed',
+      kind: MAIL_SEND_KIND,
+      payload: sendPayload({ savedDraftId: 'draft-crashed' }),
+      status: 'running',
+      attempts: 0,
+      maxAttempts: 1,
+      createdAt: Date.now() - 10_000,
+      scheduledAt: Date.now() - 5_000,
+      retainOnFailure: true,
+    });
+    db.close();
+
+    await mount();
+    await advance(60_000);
+
+    expect(mail.send).not.toHaveBeenCalled();
+    expect(mail.sendWithFiles).not.toHaveBeenCalled();
+    expect(ctx.sends).toHaveLength(1);
+    expect(ctx.sends[0]).toMatchObject({
+      id: 'crashed',
+      status: 'failed',
+      lastError: INTERRUPTED_UNKNOWN_OUTCOME,
+    });
+    expect(ctx.status).toMatchObject({ pending: 0, failed: 1 });
+    expect(await outboxRows()).toMatchObject([{ id: 'crashed', status: 'failed' }]);
+  });
+
+  it('an interrupted mail.move is re-run on the next mount, as before', async () => {
+    const db = new OfflineDB(`offline-mail-${userId}`);
+    await db.open();
+    await db.outbox.add({
+      id: 'orphan-move',
+      kind: 'mail.move',
+      payload: { messageId: 'm-7', folderId: 'f-3' },
+      status: 'running',
+      attempts: 0,
+      maxAttempts: 5,
+      createdAt: Date.now() - 10_000,
+      scheduledAt: Date.now() - 5_000,
+    });
+    db.close();
+
+    await mount();
+    await flush();
+
+    expect(mail.moveMessage).toHaveBeenCalledWith('m-7', 'f-3');
+    expect(await outboxRows()).toHaveLength(0);
+    expect(ctx.status).toMatchObject({ pending: 0, failed: 0 });
   });
 
   it('reports an idle queue and refuses to enqueue when no user is signed in', async () => {

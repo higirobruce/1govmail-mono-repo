@@ -13,7 +13,7 @@ import {
 import { api } from '@/lib/api';
 import { useAuthStore } from '@/stores/auth.store';
 import { OfflineDB, type OutboxOp, type OutboxStatus } from './db';
-import { Outbox, isUserVisible } from './outbox';
+import { Outbox, isUserVisible, SendInFlightError } from './outbox';
 import { Runner, browserConnectivity, browserScheduler, type Handler } from './runner';
 import { MailCache } from './mailCache';
 import { MAIL_SEND_KIND, mailSendHandler, type MailSendPayload } from './mailSend';
@@ -60,6 +60,9 @@ interface OfflineContextValue {
   /** zimbraIds of drafts with a queued or failed send — suppressed from /Drafts. */
   queuedDraftIds: Set<string>;
   retrySend(id: string): Promise<void>;
+  /** Throws SendInFlightError when the runner already has the request out.
+   *  Import that class from lib/offline/outbox, not from here: tests that
+   *  stub this module out still need to recognise it. */
   discardSend(id: string): Promise<void>;
 }
 
@@ -322,7 +325,13 @@ export function OfflineProvider({ children }: { children: ReactNode }) {
     async (id: string) => {
       const stack = stackRef.current;
       if (!stack) return;
-      await stack.outbox.markDone(id);
+      // Refused on a claimed row: the request is already out, and deleting it
+      // here would only silence the runner's own markDone/markFailed. The
+      // caller has to say so rather than report a cancellation that did not
+      // happen. A UI guard alone cannot cover this — a second tab sees none
+      // of this tab's state, and the claim may be the other tab's.
+      const discarded = await stack.outbox.discard(id);
+      if (!discarded) throw new SendInFlightError();
       handledFailedIds.current.delete(id);
       onFailedById.current.delete(id);
       await reconcile();

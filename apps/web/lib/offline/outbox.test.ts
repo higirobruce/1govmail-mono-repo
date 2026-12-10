@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OfflineDB } from './db';
-import { Outbox, isUserVisible } from './outbox';
+import { Outbox, isUserVisible, isAtMostOnce, INTERRUPTED_UNKNOWN_OUTCOME } from './outbox';
 import type { OutboxOp } from './db';
 
 function fixedClock(start = 1_000_000) {
@@ -238,6 +238,41 @@ describe('Outbox', () => {
     expect(await ob.nextScheduledAt()).toBe(500);
   });
 
+  it('markRunning reports 1 for a claimed row and 0 for one that has gone', async () => {
+    const ob = new Outbox(db, { randomId: counterId() });
+    const id = await ob.enqueue('a', {});
+
+    expect(await ob.markRunning(id)).toBe(1);
+    expect((await ob.get(id))!.status).toBe('running');
+
+    await ob.markDone(id);
+    expect(await ob.markRunning(id)).toBe(0);
+  });
+
+  it('discard removes a pending or failed row but refuses a running one', async () => {
+    const ob = new Outbox(db, { randomId: counterId(), random: () => 0 });
+    const pending = await ob.enqueue('a', {});
+    const running = await ob.enqueue('b', {});
+    const failed = await ob.enqueue('c', {}, { maxAttempts: 1, retainOnFailure: true });
+
+    await ob.markRunning(running);
+    await ob.markFailed(failed, new Error('boom'));
+
+    expect(await ob.discard(pending)).toBe(true);
+    expect(await ob.get(pending)).toBeUndefined();
+
+    expect(await ob.discard(failed)).toBe(true);
+    expect(await ob.get(failed)).toBeUndefined();
+
+    // The request is in flight. Deleting the row would not stop it; it would
+    // only tell the user it was cancelled while it was being delivered.
+    expect(await ob.discard(running)).toBe(false);
+    expect((await ob.get(running))!.status).toBe('running');
+
+    // A row that is already gone counts as discarded: nothing is queued.
+    expect(await ob.discard('never-existed')).toBe(true);
+  });
+
   it('recoverRunning flips orphaned running rows back to pending', async () => {
     const ob = new Outbox(db, { randomId: counterId() });
     const a = await ob.enqueue('a', {});
@@ -254,6 +289,72 @@ describe('Outbox', () => {
     expect((await ob.get(b))!.status).toBe('pending');
     expect((await ob.get(c))!.status).toBe('pending');
     expect(await ob.recoverRunning()).toBe(0);
+  });
+
+  // The whole of C1 in one case: the six idempotent handlers must keep today's
+  // behaviour exactly, and the one non-idempotent kind must not.
+  it('recoverRunning returns an idempotent op to pending but strands a send as failed', async () => {
+    const clock = fixedClock(5_000);
+    const ob = new Outbox(db, { randomId: counterId(), now: clock.now });
+
+    const move = await ob.enqueue('mail.move', { messageId: 'm-1', folderId: 'f-2' });
+    const send = await ob.enqueue(
+      'mail.send',
+      { to: ['pm@gov.rw'] },
+      { maxAttempts: 1, retainOnFailure: true },
+    );
+    await ob.markRunning(move);
+    await ob.markRunning(send);
+
+    expect(await ob.recoverRunning()).toBe(2);
+
+    // Idempotent: re-running it is harmless, so it goes straight back in.
+    expect(await ob.get(move)).toMatchObject({
+      kind: 'mail.move',
+      status: 'pending',
+      attempts: 0,
+    });
+    expect((await ob.get(move))!.lastError).toBeUndefined();
+    expect((await ob.peekReady()).map((o) => o.id)).toEqual([move]);
+
+    // At-most-once: the outcome is unknown, so nothing may run it again.
+    expect(await ob.get(send)).toMatchObject({
+      kind: 'mail.send',
+      status: 'failed',
+      attempts: 1,
+      lastError: INTERRUPTED_UNKNOWN_OUTCOME,
+    });
+    // The wording must not claim it failed to send — the user decides.
+    expect(INTERRUPTED_UNKNOWN_OUTCOME).toContain('could not confirm');
+    expect(INTERRUPTED_UNKNOWN_OUTCOME).toContain('Check Sent');
+    // And it is visible at once, not mistaken for an op still in its undo window.
+    expect(isUserVisible((await ob.get(send))!, clock.now())).toBe(true);
+  });
+
+  // The marker, not the kind string: either one earns at-most-once on its own.
+  it('isAtMostOnce recognises maxAttempts 1 and retainOnFailure, and nothing else', () => {
+    expect(isAtMostOnce({ maxAttempts: 1 })).toBe(true);
+    expect(isAtMostOnce({ maxAttempts: 5, retainOnFailure: true })).toBe(true);
+    expect(isAtMostOnce({ maxAttempts: 1, retainOnFailure: true })).toBe(true);
+    expect(isAtMostOnce({ maxAttempts: 5 })).toBe(false);
+    expect(isAtMostOnce({ maxAttempts: 5, retainOnFailure: false })).toBe(false);
+  });
+
+  it('a recovered send is never handed back by peekReady, even long afterwards', async () => {
+    const clock = fixedClock(1_000);
+    const ob = new Outbox(db, { randomId: counterId(), now: clock.now });
+    const send = await ob.enqueue('mail.send', {}, { maxAttempts: 1, retainOnFailure: true });
+
+    await ob.markRunning(send);
+    await ob.recoverRunning();
+
+    clock.advance(60 * 60 * 1_000);
+    expect(await ob.peekReady()).toEqual([]);
+    expect(await ob.nextScheduledAt()).toBeUndefined();
+
+    // Only the user's own hand puts it back.
+    await ob.retry(send);
+    expect((await ob.peekReady()).map((o) => o.id)).toEqual([send]);
   });
 
   it('clear empties the outbox', async () => {

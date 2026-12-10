@@ -17,6 +17,43 @@ export function isUserVisible(op: OutboxOp, now: number): boolean {
   return !(op.attempts === 0 && op.scheduledAt > now);
 }
 
+/**
+ * An op that must never be run a second time on its own.
+ *
+ * `mail.send` is the only one today: the server has no idempotency key, so a
+ * re-run is a real second delivery, and two copies to a minister is a worse
+ * failure than zero. Such an op is enqueued with `maxAttempts: 1` (nothing may
+ * retry it automatically) and `retainOnFailure` (its row survives so the user
+ * can decide by hand). Either marker alone is enough to earn the protection —
+ * a caller that sets one and forgets the other still gets at-most-once.
+ *
+ * The six idempotent handlers (mail.move / delete / markRead and their bulk
+ * forms) set neither, so they are untouched by anything keyed on this.
+ */
+export function isAtMostOnce(op: Pick<OutboxOp, 'maxAttempts' | 'retainOnFailure'>): boolean {
+  return op.maxAttempts <= 1 || op.retainOnFailure === true;
+}
+
+/**
+ * What a crashed at-most-once op is left saying. The outcome is genuinely
+ * unknown — the request may well have reached the server before the tab died —
+ * so this must not read as "it failed". The user decides whether to retry.
+ */
+export const INTERRUPTED_UNKNOWN_OUTCOME =
+  'Interrupted — we could not confirm this was sent. Check Sent before retrying.';
+
+/**
+ * Thrown when a discard is refused because the runner already has the request
+ * in flight. Callers must tell the user: silently swallowing it is how someone
+ * comes to believe a message was cancelled while it was being delivered.
+ */
+export class SendInFlightError extends Error {
+  constructor() {
+    super('This message is already being sent and can no longer be cancelled.');
+    this.name = 'SendInFlightError';
+  }
+}
+
 export interface OutboxDeps {
   now?: () => number;
   randomId?: () => string;
@@ -82,12 +119,40 @@ export class Outbox {
       .toArray();
   }
 
-  async markRunning(id: string): Promise<void> {
-    await this.db.outbox.update(id, { status: 'running' });
+  /**
+   * Claim an op for this runner. Returns the number of rows Dexie updated: 0
+   * means the row was gone by the time we got here — another tab claimed it,
+   * or the user discarded it inside the undo window. The caller MUST treat 0
+   * as "not mine to run": running it anyway is how an undone send still gets
+   * delivered.
+   */
+  async markRunning(id: string): Promise<number> {
+    return this.db.outbox.update(id, { status: 'running' });
   }
 
   async markDone(id: string): Promise<void> {
     await this.db.outbox.delete(id);
+  }
+
+  /**
+   * Delete an op at the user's request (Outbox > Discard, Outbox > Edit, or
+   * Undo). Refuses a row the runner has already claimed: deleting it there
+   * would not stop the in-flight request, it would only make the runner's
+   * markDone/markFailed silent no-ops, so the user would be told the message
+   * was cancelled while it was being delivered.
+   *
+   * Read and delete share one transaction, so a claim from another tab cannot
+   * land between them. Returns false only when the row is running; an already
+   * absent row counts as discarded, since nothing is queued either way.
+   */
+  async discard(id: string): Promise<boolean> {
+    return this.db.transaction('rw', this.db.outbox, async () => {
+      const op = await this.db.outbox.get(id);
+      if (!op) return true;
+      if (op.status === 'running') return false;
+      await this.db.outbox.delete(id);
+      return true;
+    });
   }
 
   async markFailed(id: string, error: unknown): Promise<void> {
@@ -146,11 +211,43 @@ export class Outbox {
     return next?.scheduledAt;
   }
 
+  /**
+   * Adopt the rows a previous page load left mid-flight. Called on every
+   * Runner.start(), which means every mount and every new tab.
+   *
+   * An idempotent op goes back to `pending` and is simply run again — that is
+   * the whole point of the queue. An at-most-once op MUST NOT: its scheduledAt
+   * is already past, so peekReady would hand it straight back to the runner,
+   * and with attempts untouched maxAttempts never bites. Reloading the page
+   * while "Sending…" was on screen delivered the message twice.
+   *
+   * So it is recovered to `failed` instead, carrying an error that says the
+   * outcome is UNKNOWN rather than that the send failed. attempts is moved off
+   * zero so the row is user-visible immediately (isUserVisible) and so nothing
+   * mistakes it for a fresh op still inside its undo window.
+   *
+   * Returns the number of rows recovered, of either kind.
+   */
   async recoverRunning(): Promise<number> {
-    return this.db.outbox
-      .where('[status+scheduledAt]')
-      .between(['running', 0], ['running', Number.MAX_SAFE_INTEGER], true, true)
-      .modify({ status: 'pending' });
+    return this.db.transaction('rw', this.db.outbox, async () => {
+      const running = await this.db.outbox
+        .where('[status+scheduledAt]')
+        .between(['running', 0], ['running', Number.MAX_SAFE_INTEGER], true, true)
+        .toArray();
+
+      for (const op of running) {
+        if (isAtMostOnce(op)) {
+          await this.db.outbox.update(op.id, {
+            status: 'failed',
+            attempts: Math.max(op.attempts, 1),
+            lastError: INTERRUPTED_UNKNOWN_OUTCOME,
+          });
+        } else {
+          await this.db.outbox.update(op.id, { status: 'pending' });
+        }
+      }
+      return running.length;
+    });
   }
 
   async list(filter: ListFilter = {}): Promise<OutboxOp[]> {

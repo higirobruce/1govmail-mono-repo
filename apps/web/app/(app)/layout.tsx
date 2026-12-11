@@ -17,6 +17,7 @@ import { AskLauncher } from '@/components/ai/AskLauncher';
 import { AiProfileSyncMount } from '@/components/ai/AiProfileSyncMount';
 import PersonDossierPanel from '@/components/people/PersonDossierPanel';
 import { NotificationAlerts } from '@/components/notifications/NotificationAlerts';
+import { MyDayModal } from '@/components/today/MyDayModal';
 
 export const dynamic = 'force-dynamic';
 
@@ -32,6 +33,7 @@ export default function AppLayout({
       <PersonDossierPanel />
       <AiProfileSyncMount />
       <NotificationAlerts />
+      <MyDayModal />
     </OfflineProvider>
   );
 }

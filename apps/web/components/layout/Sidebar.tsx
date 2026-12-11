@@ -12,12 +12,13 @@ import {
   Calendar, Users, FolderOpen, Building2,
   ListTodo, BookOpen, ShieldAlert,
   MoreHorizontal, Pencil, CloudOff, Loader2,
-  PanelLeftClose, PanelLeftOpen, Clock,
+  PanelLeftClose, PanelLeftOpen, Clock, Sun,
 } from 'lucide-react';
 import { useOffline } from '@/lib/offline/provider';
 import { cn } from '@/lib/utils';
 import { GlobalConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useUIStore } from '@/stores/ui.store';
+import { useTodayStore } from '@/stores/today.store';
 import { useResizable } from '@/hooks/useResizable';
 import { ResizeHandle } from '@/components/layout/ResizeHandle';
 import {
@@ -377,6 +378,8 @@ export default function Sidebar({
   const router = useRouter();
   const { user, logout } = useAuthStore();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const todayMode = useTodayStore((s) => s.prefs?.todayMode);
+  const openTodayModal = useTodayStore((s) => s.openModal);
   const [loggingOut, setLoggingOut] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -800,6 +803,18 @@ export default function Sidebar({
           </div>
 
           {/* Utility nav */}
+          <NavItem
+            icon={Sun}
+            label="My Day"
+            onClick={() => {
+              // Modal mode keeps the page you are on; tab mode (the default) navigates.
+              if (todayMode === 'modal') openTodayModal();
+              else router.push('/today');
+              onClose?.();
+            }}
+            tourId="today-nav"
+            collapsed={railMode}
+          />
           <div
             onDragOver={(e) => { e.preventDefault(); setCalDragOver(true); }}
             onDragLeave={() => setCalDragOver(false)}

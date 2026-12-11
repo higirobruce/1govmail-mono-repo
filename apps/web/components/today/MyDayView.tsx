@@ -66,10 +66,10 @@ export function MyDayView({ onNavigate }: { onNavigate?: () => void }) {
   return (
     <div className="space-y-4 p-4 sm:p-6" aria-busy={loading}>
       <div>
-        <h1 className="text-xl font-semibold">
+        <h2 className="text-xl font-semibold">
           {greeting()}
           {name ? `, ${name}` : ''}
-        </h1>
+        </h2>
         <p className="text-sm text-muted-foreground">
           {new Date(`${data.date}T12:00:00`).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })} · {summaryLine(data)}
         </p>

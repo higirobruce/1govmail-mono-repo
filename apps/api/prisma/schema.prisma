@@ -25,6 +25,14 @@ model User {
   /// Mail backend for this account: 'zimbra' | 'ews' | 'memory'
   provider      String    @default("zimbra")
   institutionId String?
+  /// My Day display preference: 'tab' | 'modal'. Null = never chosen (treated as 'tab').
+  todayMode          String?
+  /// Null until the user has seen the first-run My Day modal (also true for existing users after upgrade).
+  todayIntroSeenAt   DateTime?
+  /// 'YYYY-MM-DD' in the user's zone; gates the once-a-day auto-open in modal mode.
+  todayLastShownDate String?
+  /// Last IANA time zone reported by the client.
+  timeZone           String?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 

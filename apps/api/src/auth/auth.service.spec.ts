@@ -610,3 +610,29 @@ describe('AuthService two-factor carries the connection policy', () => {
     );
   });
 });
+
+describe('AuthService.getProfile — My Day preferences', () => {
+  it('returns nulls for a user who has never touched My Day', async () => {
+    const { service, prisma } = makeService();
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u1', email: 'a@risa.gov.rw', displayName: 'A', zimbraHost: 'h',
+    });
+    const profile = await service.getProfile('u1');
+    expect(profile).toMatchObject({
+      todayMode: null, todayIntroSeenAt: null, todayLastShownDate: null, timeZone: null,
+    });
+  });
+
+  it('returns the stored My Day preferences', async () => {
+    const { service, prisma } = makeService();
+    const seen = new Date('2026-12-11T08:00:00Z');
+    prisma.user.findUnique.mockResolvedValue({
+      id: 'u1', email: 'a@risa.gov.rw', displayName: 'A', zimbraHost: 'h',
+      todayMode: 'modal', todayIntroSeenAt: seen, todayLastShownDate: '2026-12-11', timeZone: 'Africa/Kigali',
+    });
+    const profile = await service.getProfile('u1');
+    expect(profile).toMatchObject({
+      todayMode: 'modal', todayIntroSeenAt: seen, todayLastShownDate: '2026-12-11', timeZone: 'Africa/Kigali',
+    });
+  });
+});

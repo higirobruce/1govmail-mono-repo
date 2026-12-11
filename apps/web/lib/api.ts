@@ -3,12 +3,24 @@ import {
   MOCK_MESSAGES,
   MOCK_MESSAGE_DETAIL,
 } from './mock-data';
+import type { TodayPayload, TodayPrefs, TodayMode } from '@/types/today';
 import { clearCardCache } from './ai/briefingCache';
 import { clearBodyCache } from './mailBodyCache';
 import { clearAttachmentBlobCache } from './attachmentBlobCache';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3001/api';
 const USE_MOCK = process.env.NEXT_PUBLIC_USE_MOCK === 'true';
+
+const EMPTY_COUNTED = { items: [], total: 0 };
+const EMPTY_TODAY: TodayPayload = {
+  date: '', tz: 'UTC', generatedAt: '',
+  events: { items: [], available: true },
+  mail: EMPTY_COUNTED,
+  tasks: { overdue: EMPTY_COUNTED, today: EMPTY_COUNTED, reminders: EMPTY_COUNTED },
+  commitments: { owe: EMPTY_COUNTED, waiting: EMPTY_COUNTED, resolveHints: EMPTY_COUNTED },
+  docs: EMPTY_COUNTED,
+  unavailable: [],
+};
 
 /**
  * Read the JWT from the Zustand persist store (localStorage key 'auth').
@@ -922,6 +934,19 @@ export const api = {
       });
       if (!res.ok) throw new Error('Download failed');
       return URL.createObjectURL(await res.blob());
+    },
+  },
+
+  today: {
+    get: (tz: string, date?: string, opts?: { signal?: AbortSignal }) => {
+      if (USE_MOCK) return delay<TodayPayload>(EMPTY_TODAY);
+      const qs = new URLSearchParams({ tz });
+      if (date) qs.set('date', date);
+      return request<TodayPayload>(`/today?${qs.toString()}`, { signal: opts?.signal });
+    },
+    updatePrefs: (body: { mode?: TodayMode; introSeen?: boolean; lastShownDate?: string; tz?: string }) => {
+      if (USE_MOCK) return delay<TodayPrefs>({ todayMode: body.mode ?? null, todayIntroSeenAt: null, todayLastShownDate: null, timeZone: null });
+      return request<TodayPrefs>('/today/prefs', { method: 'PATCH', body: JSON.stringify(body) });
     },
   },
 

@@ -286,6 +286,21 @@ export class AuthService {
     };
   }
 
+  /** My Day preferences, exposed so the web client needs no extra call. */
+  private todayPrefs(user: {
+    todayMode?: string | null;
+    todayIntroSeenAt?: Date | null;
+    todayLastShownDate?: string | null;
+    timeZone?: string | null;
+  }) {
+    return {
+      todayMode: user.todayMode ?? null,
+      todayIntroSeenAt: user.todayIntroSeenAt ?? null,
+      todayLastShownDate: user.todayLastShownDate ?? null,
+      timeZone: user.timeZone ?? null,
+    };
+  }
+
   async getProfile(userId: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw new UnauthorizedException();
@@ -294,6 +309,7 @@ export class AuthService {
       email: user.email,
       displayName: user.displayName,
       zimbraHost: user.zimbraHost,
+      ...this.todayPrefs(user),
     };
   }
 

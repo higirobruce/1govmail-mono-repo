@@ -87,7 +87,7 @@ Stored server-side (not localStorage) so the preference follows the user across 
 
 Source queries:
 
-- **events** — `CalendarEvent` where `startAt` within the user's local day (all-day events included, recurring occurrences as already synced); joined to `MeetingMinutes` by `icalUid` + start for the minutes link.
+- **events** — `CalendarService.getEvents` for the user's local day (a provider read-through that also refreshes the `CalendarEvent` cache; the table alone would be empty for users who never opened the calendar). All-day events included; joined to `MeetingMinutes` by `icalUid` + start for the minutes link.
 - **mail** — `MessageCard` where `failed = false`, joined to `Message`, excluding snoozed (`SnoozedMessage`), muted (`MutedConversation`) and sender-rule-filtered mail. Candidates: `importance = 'high'` OR non-empty `asksOfMe` OR a deadline within 48h, from roughly the last 7 days and not yet replied to.
 - **tasks** — `Task` not `DONE`: `dueDate < start of day` (overdue), within today (today), or `reminderAt` within today.
 - **commitments** — `Commitment` with `status = 'open'`, split by `type`; `suggestResolve = true` rows surfaced separately as "reply received — review".
@@ -141,6 +141,6 @@ Additive score, highest first, capped at 10 shown:
 
 ## Open items
 
-1. Verify `CalendarEvent` sync is populated for the EWS provider as well as Zimbra.
-2. Confirm that "replied to" can be derived cheaply (same-conversation sent message newer than the card's message) for the mail filter.
-3. Decide whether the "first time" modal also applies to existing users on upgrade. Default: yes, once.
+1. EWS smoke check of the events section: deferred, required before release (see plan Task 12).
+2. "Replied to" = a `/Sent` message in the same conversation newer than the card's message. Decided: cheap, ship it.
+3. Existing users see the first-time modal once after upgrade. Decided.

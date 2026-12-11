@@ -12,13 +12,11 @@ import { useAuthStore } from '@/stores/auth.store';
 export default function TodayPage() {
   const router = useRouter();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
-  const [hydrated, setHydrated] = useState(false);
+  const [hydrated, setHydrated] = useState(() => useAuthStore.persist.hasHydrated());
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   useEffect(() => {
-    const unsub = useAuthStore.persist.onFinishHydration(() => setHydrated(true));
-    if (useAuthStore.persist.hasHydrated()) setHydrated(true);
-    return unsub;
+    return useAuthStore.persist.onFinishHydration(() => setHydrated(true));
   }, []);
   useEffect(() => {
     if (hydrated && !isAuthenticated) router.replace('/login');

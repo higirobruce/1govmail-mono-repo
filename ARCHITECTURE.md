@@ -110,6 +110,7 @@ apps/api/src/
 ├── tasks/                   Task CRUD, subtasks, comments, attachments, reminders
 ├── settings/                Prefs, identity, signatures, password change
 ├── notifications/           In-app notification CRUD + unread count
+├── today/                   "My Day" aggregate: events (provider read-through), mail (existing MessageCards), tasks, commitments, docs
 ├── docs/                    Document CRUD, sharing, Yjs collab
 ├── collab/                  Hocuspocus WebSocket server (collab.server.ts)
 └── common/                  JwtAuthGuard, AuthenticatedRequest interface
@@ -623,12 +624,18 @@ Notifications are created **inline** in service methods, not by a scheduler:
 
 All routes are prefixed with `/api`. All routes except `/auth/login`, `/auth/two-factor`, and `/docs/shared/:token` require `Authorization: Bearer {JWT}`.
 
+### My Day
+| Method | Path | Body / Params | Response |
+|--------|------|---------------|----------|
+| GET | `/today` | `?tz=<IANA>&date=YYYY-MM-DD` (both optional) | `{ date, tz, events, mail, tasks, commitments, docs, unavailable[] }` — read-only; a failing section is listed in `unavailable` and returned empty |
+| PATCH | `/today/prefs` | `{ mode?: 'tab'\|'modal', introSeen?: true, lastShownDate?, tz? }` | `{ todayMode, todayIntroSeenAt, todayLastShownDate, timeZone }` |
+
 ### Auth
 | Method | Path | Body / Params | Response |
 |--------|------|---------------|----------|
 | POST | `/auth/login` | `{ email, password, zimbraHost }` | `{ accessToken, user }` or `{ requiresTwoFactor, twoFactorToken }` |
 | POST | `/auth/two-factor` | `{ twoFactorToken, code }` | `{ accessToken, user }` |
-| GET | `/auth/me` | — | `{ id, email, displayName }` |
+| GET | `/auth/me` | — | `{ id, email, displayName, zimbraHost, todayMode, todayIntroSeenAt, todayLastShownDate, timeZone }` |
 | POST | `/auth/logout` | — | `{ success: true }` |
 
 ### Mail

@@ -28,6 +28,7 @@ import { Label } from '@/components/ui/label';
 import { DateTimePicker } from '@/components/ui/date-time-picker';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Separator } from '@/components/ui/separator';
+import { MyDaySetting } from '@/components/today/MyDaySetting';
 import { toast } from 'sonner';
 import {
   User, Pen, Shield, Mail, Loader2, Plus, Trash2,
@@ -1215,6 +1216,9 @@ function PreferencesSection({ data, caps, onUpdate }: {
         title="Mail Preferences"
         description="Customise how messages are displayed and composed."
       />
+
+      <MyDaySetting />
+      <Separator className="mb-6" />
 
       {/* Appearance */}
       <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground/40 mb-3">Appearance</p>

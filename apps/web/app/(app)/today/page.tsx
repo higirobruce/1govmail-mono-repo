@@ -12,11 +12,16 @@ import { useAuthStore } from '@/stores/auth.store';
 export default function TodayPage() {
   const router = useRouter();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
-  const [hydrated, setHydrated] = useState(() => useAuthStore.persist.hasHydrated());
+  const [hydrated, setHydrated] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
+  // `persist` does not exist on the server, so this must never run during SSR:
+  // a useState initialiser would, and crashed the route with
+  // "Cannot read properties of undefined (reading 'hasHydrated')".
   useEffect(() => {
-    return useAuthStore.persist.onFinishHydration(() => setHydrated(true));
+    const unsub = useAuthStore.persist.onFinishHydration(() => setHydrated(true));
+    if (useAuthStore.persist.hasHydrated()) setHydrated(true);
+    return unsub;
   }, []);
   useEffect(() => {
     if (hydrated && !isAuthenticated) router.replace('/login');

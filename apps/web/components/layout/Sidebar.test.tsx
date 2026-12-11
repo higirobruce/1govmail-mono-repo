@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 
 const push = vi.fn();
 vi.mock('next/navigation', () => ({
@@ -7,8 +7,17 @@ vi.mock('next/navigation', () => ({
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/lib/api', () => ({ api: { mail: { getFolders: vi.fn(async () => []) } } }));
+// Mutable so each test can hand the sidebar a different queue. Hoisted because
+// vi.mock's factory runs before module-level `let`s are initialised.
+const offline = vi.hoisted(() => ({
+  current: {
+    status: { online: true, pending: 0, failed: 0 },
+    sends: [] as Array<{ id: string; status: string; payload: unknown; createdAt: number }>,
+    queuedDraftIds: new Set<string>(),
+  },
+}));
 vi.mock('@/lib/offline/provider', () => ({
-  useOffline: () => ({ status: { online: true, pending: 0, failed: 0 } }),
+  useOffline: () => offline.current,
 }));
 vi.mock('@/stores/auth.store', () => {
   const state = {
@@ -23,6 +32,7 @@ vi.mock('@/hooks/useResizable', () => ({
 }));
 
 import Sidebar from './Sidebar';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useUIStore } from '@/stores/ui.store';
 import { useTodayStore } from '@/stores/today.store';
@@ -37,6 +47,11 @@ function renderSidebar(props: Partial<React.ComponentProps<typeof Sidebar>> = {}
 
 // jsdom has no matchMedia — pretend we're a phone (below the tablet band).
 beforeEach(() => {
+  offline.current = {
+    status: { online: true, pending: 0, failed: 0 },
+    sends: [],
+    queuedDraftIds: new Set<string>(),
+  };
   window.matchMedia = ((query: string) => ({
     matches: false,
     media: query,
@@ -99,5 +114,93 @@ describe('Sidebar My Day entry', () => {
     fireEvent.click(screen.getByText('My Day'));
     expect(push).not.toHaveBeenCalled();
     expect(useTodayStore.getState().modalOpen).toBe(true);
+  });
+});
+
+describe('Outbox entry', () => {
+  function queuedSend(id: string, status: 'pending' | 'running' | 'failed') {
+    return {
+      id,
+      status,
+      createdAt: Date.now(),
+      payload: {
+        message: { to: ['someone@risa.gov.rw'], subject: 'Hi', body: '<p>Hi</p>' },
+        attachments: [],
+        savedDraftId: null,
+        compose: { mode: 'new' as const },
+      },
+    };
+  }
+
+  // The folder fetch resolves on a microtask; flushing it inside act() keeps
+  // these tests from adding new act() warnings to the file.
+  async function renderWithQueue(props: Partial<React.ComponentProps<typeof Sidebar>> = {}) {
+    useUIStore.setState({ sidebarCollapsed: false });
+    await act(async () => {
+      renderSidebar({ forceExpanded: true, ...props });
+    });
+  }
+
+  function outboxRow(): HTMLElement {
+    return screen.getByRole('button', { name: /Outbox/ });
+  }
+
+  it('hides Outbox when nothing is queued', async () => {
+    await renderWithQueue();
+    expect(screen.queryByText('Outbox')).toBeNull();
+  });
+
+  it('shows Outbox with a failed count once a send has failed', async () => {
+    offline.current.sends = [queuedSend('s1', 'failed'), queuedSend('s2', 'pending')];
+    offline.current.status = { online: true, pending: 1, failed: 1 };
+    await renderWithQueue();
+
+    expect(screen.getByText('Outbox')).toBeTruthy();
+    // One of the two rows failed: the badge counts failures, not the queue.
+    // Two badges render — the expanded one and the icon-rail one.
+    const badges = within(outboxRow()).getAllByText('1');
+    expect(badges.length).toBeGreaterThan(0);
+    for (const badge of badges) {
+      expect(badge.className).toContain('destructive');
+      // Not the neutral unread tone the folder rows use.
+      expect(badge.className).not.toContain('bg-muted');
+      expect(badge.className).not.toContain('text-primary');
+    }
+  });
+
+  it('shows Outbox without a count while a send is merely in flight', async () => {
+    offline.current.sends = [queuedSend('s1', 'pending')];
+    offline.current.status = { online: true, pending: 1, failed: 0 };
+    await renderWithQueue();
+
+    expect(screen.getByText('Outbox')).toBeTruthy();
+    expect(within(outboxRow()).queryByText('0')).toBeNull();
+    expect(within(outboxRow()).queryByText('1')).toBeNull();
+  });
+
+  it('renders between Drafts and Archive, not at the end of the folder list', async () => {
+    // The row's position is what keeps it OUT of the SYSTEM_FOLDERS map, which
+    // is what stops `synced?.id ?? sf.id` turning the sentinel into a folder id.
+    offline.current.sends = [queuedSend('s1', 'failed')];
+    await renderWithQueue();
+
+    const names = ['Inbox', 'Sent', 'Drafts', 'Outbox', 'Archive', 'Spam', 'Trash'];
+    const rendered = screen
+      .getAllByRole('button')
+      .map((b) => names.find((n) => (b.textContent ?? '').startsWith(n)))
+      .filter((n): n is string => Boolean(n));
+    expect(rendered).toEqual(names);
+  });
+
+  it('selects the Outbox sentinel rather than a folder id', async () => {
+    offline.current.sends = [queuedSend('s1', 'failed')];
+    const onFolderSelect = vi.fn();
+    await renderWithQueue({ onFolderSelect });
+
+    fireEvent.click(outboxRow());
+
+    expect(onFolderSelect).toHaveBeenCalledTimes(1);
+    expect(onFolderSelect).toHaveBeenCalledWith('__outbox__');
+    expect(onFolderSelect).toHaveBeenCalledWith(OUTBOX_VIEW_ID);
   });
 });

@@ -23,6 +23,8 @@ import AdvancedSearchPanel from '@/components/mail/AdvancedSearchPanel';
 import MailDetail from '@/components/mail/MailDetail';
 import ThreadView from '@/components/mail/ThreadView';
 import ComposeModal, { type ComposeMode } from '@/components/mail/ComposeModal';
+import OutboxList from '@/components/mail/OutboxList';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import BriefingPanel from '@/components/mail/BriefingPanel';
 import CommitmentsPanel from '@/components/mail/CommitmentsPanel';
 import TaskModal, { type Task } from '@/components/tasks/TaskModal';
@@ -38,6 +40,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Search, RefreshCw, Newspaper, ClipboardCheck, MessageCircleQuestion, X as XIcon, Menu, ChevronLeft, SlidersHorizontal } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useOffline } from '@/lib/offline/provider';
+import type { MailSendPayload } from '@/lib/offline/mailSend';
 import { toast } from 'sonner';
 
 const TRIAGE_CHIPS: { id: TriageLabel; label: string }[] = [
@@ -77,7 +80,11 @@ export default function MailPage() {
   // React requires an unconditional, stable hook order every render.
   // The docked AI/Dossier panel width is read from the same store key those
   // panels write, so the reserved padding tracks it.
-  const listResize = useResizable({ key: 'mailList', defaultWidth: 370, min: 280, max: 560, edge: 'right' });
+  // NOTE: 300 applies to FRESH state only. useResizable prefers the width persisted in
+  // ui.store and falls back to defaultWidth, so an existing user keeps their stored 370
+  // (inline replies won't reach the 760px split) until they double-click the seam to reset.
+  // Moving existing users would need a one-time migration of the stored value — not done.
+  const listResize = useResizable({ key: 'mailList', defaultWidth: 300, min: 280, max: 560, edge: 'right' });
   const aiPanelWidth = clampWidth(useUIStore((s) => s.panelWidths['aiPanel']) ?? 420, 320, 640);
 
   const queryClient = useQueryClient();
@@ -86,6 +93,32 @@ export default function MailPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [folders, setFolders] = useState<any[]>([]);
   const [activeFolderId, setActiveFolderId] = useState<string>('');
+  /** The Outbox is a view, not a folder: it never becomes activeFolderId, so
+   *  the messages query is never fired for a folder the provider lacks. */
+  const [outboxOpen, setOutboxOpen] = useState(false);
+  // Shared by the docked sidebar and the mobile drawer so the two cannot
+  // disagree about what is selected.
+  const selectFolder = useCallback((id: string) => {
+    if (id === OUTBOX_VIEW_ID) {
+      setOutboxOpen(true);
+      return;
+    }
+    setOutboxOpen(false);
+    setActiveFolderId(id);
+  }, []);
+  const sidebarActiveId = outboxOpen ? OUTBOX_VIEW_ID : activeFolderId;
+
+  /**
+   * A draft whose send is queued or failed is already on its way out: leaving
+   * its row in a list would let the user open and send the same message a
+   * second time. The Outbox is where that copy is acted on now. Applied to
+   * every list of provider rows — search hits reach /Drafts too.
+   */
+  const suppressQueuedDrafts = useCallback(<T extends { zimbraId?: string }>(rows: T[]): T[] => {
+    const queued = offline.queuedDraftIds;
+    if (queued.size === 0) return rows;
+    return rows.filter((m) => !m.zimbraId || !queued.has(m.zimbraId));
+  }, [offline.queuedDraftIds]);
   const [activeMessageId, setActiveMessageId] = useState<string | undefined>();
   const [activeMessage, setActiveMessage] = useState<any | null>(null);
 
@@ -273,9 +306,10 @@ export default function MailPage() {
   useEffect(() => { setTriageLabelFilter(null); }, [activeFolderId]);
   // Rows without a card are filtered OUT while a chip is active.
   const triageFilteredMessages = useMemo(() => {
-    if (!triageLabelFilter) return messages;
-    return messages.filter((m) => cardsById[m.id]?.label === triageLabelFilter);
-  }, [messages, triageLabelFilter, cardsById]);
+    const visible = suppressQueuedDrafts(messages);
+    if (!triageLabelFilter) return visible;
+    return visible.filter((m) => cardsById[m.id]?.label === triageLabelFilter);
+  }, [messages, triageLabelFilter, cardsById, suppressQueuedDrafts]);
 
   // ── Mute state ─────────────────────────────────────────────────────────────
   const [mutedConversationIds, setMutedConversationIds] = useState<string[]>([]);
@@ -332,7 +366,46 @@ export default function MailPage() {
     bcc: string[];
     subject: string;
     body: string;
+    /** Set only when restoring a queued send — see restoreQueued. */
+    replyToId?: string;
+    bodyIsFinal?: boolean;
+    attachments?: File[];
+    forwarded?: MailSendPayload['forwarded'];
   } | null>(null);
+
+  /**
+   * Reopen a composer from a send that is no longer queued — the user hit Undo
+   * inside the send window, or Edit on an Outbox row. The caller has already
+   * cancelled the queued op, so this is the only remaining copy of the message.
+   *
+   * Everything here is already final: the recipients the user typed, the "Re:"
+   * subject and the body with its quoted original. Handing the composer explicit
+   * recipients is what stops it re-deriving all of that from whatever message
+   * the reader has open, which would re-address the message to a stranger.
+   *
+   * The attachments come back too. A File survives IndexedDB with its bytes
+   * intact (measured in Chrome 158), so the data was always there — the
+   * restore simply never read it, and the composer's open-effect then reset
+   * both lists to empty. Undoing a memo with a PDF gave back a composer that
+   * looked complete with the file gone.
+   */
+  const restoreQueued = useCallback((payload: MailSendPayload) => {
+    setComposeDraftProps({
+      attachments: payload.attachments,
+      forwarded: payload.forwarded,
+      zimbraId: payload.savedDraftId ?? '',
+      to: payload.message.to,
+      cc: payload.message.cc ?? [],
+      bcc: payload.message.bcc ?? [],
+      subject: payload.message.subject,
+      body: payload.message.body,
+      replyToId: payload.message.replyToId,
+      bodyIsFinal: true,
+    });
+    setComposeMode(payload.compose.mode);
+    setOutboxOpen(false);
+    setComposeOpen(true);
+  }, []);
 
   // Compose prefill handed over by another page (Contacts → "Email this group").
   // Reads location directly rather than useSearchParams(), which would require a
@@ -372,6 +445,25 @@ export default function MailPage() {
   const [advancedFilter, setAdvancedFilter]     = useState<MailSearchFilter | null>(null);
   const [advancedSearchOpen, setAdvancedSearchOpen] = useState(false);
   const isSearchMode = searchQuery.trim().length > 0 || advancedFilter !== null;
+  // Hits span every folder, /Drafts included, so a queued draft can surface
+  // here too — and opening it from a search re-sends it just as readily.
+  const visibleSearchResults = useMemo(
+    () => suppressQueuedDrafts(searchResults),
+    [searchResults, suppressQueuedDrafts],
+  );
+  /**
+   * The one list of message rows, in search mode or in a folder. BOTH MailLists
+   * and j/k navigation read this single value: when they were derived
+   * separately, j/k walked the raw arrays and would happily open a draft whose
+   * send was already queued — straight back to the duplicate delivery the
+   * suppression exists to prevent. Keep it one expression.
+   *
+   * It does NOT describe the Outbox view, which renders its own list: while
+   * outboxOpen, j/k still walks the folder rows behind it. Pre-existing, and
+   * not a duplicate-send path (those rows are suppressed), but do not read this
+   * as "whatever is on screen".
+   */
+  const displayedMessages = isSearchMode ? visibleSearchResults : triageFilteredMessages;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   // Settings fetch (shares the ['settings'] cache with ComposeModal) — used
@@ -1254,7 +1346,6 @@ export default function MailPage() {
   }, []);
 
   // ── Keyboard navigation helpers ─────────────────────────────────────────────
-  const displayedMessages = isSearchMode ? searchResults : messages;
   const currentIndex = displayedMessages.findIndex((m) => m.id === activeMessageId);
 
   // j/k move the selection instantly but debounce the body fetch ~150ms, so
@@ -1424,8 +1515,8 @@ export default function MailPage() {
     >
       <Sidebar
         folders={folders}
-        activeFolderId={activeFolderId}
-        onFolderSelect={(id) => setActiveFolderId(id)}
+        activeFolderId={sidebarActiveId}
+        onFolderSelect={selectFolder}
         onCompose={() => { setComposeOpen(true); setComposeMode('new'); }}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
@@ -1439,8 +1530,8 @@ export default function MailPage() {
         open={sidebarOpen}
         onOpenChange={setSidebarOpen}
         folders={folders}
-        activeFolderId={activeFolderId}
-        onFolderSelect={(id) => setActiveFolderId(id)}
+        activeFolderId={sidebarActiveId}
+        onFolderSelect={selectFolder}
         onCompose={() => { setComposeOpen(true); setComposeMode('new'); }}
         onCreateFolder={handleCreateFolder}
         onDeleteFolder={handleDeleteFolder}
@@ -1476,9 +1567,12 @@ export default function MailPage() {
               <h2 className="text-display text-foreground">
                 {isSearchMode
                   ? 'Search'
+                  : outboxOpen
+                  ? 'Outbox'
                   : (folders.find((f) => f.id === activeFolderId)?.name ?? 'Inbox')}
               </h2>
-              {!isSearchMode && (
+              {/* Folder dropdown caret — the Outbox has no such menu. */}
+              {!isSearchMode && !outboxOpen && (
                 <svg className="w-3.5 h-3.5 text-muted-foreground/40" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="m6 9 6 6 6-6" />
                 </svg>
@@ -1616,10 +1710,13 @@ export default function MailPage() {
           </div>
         )}
 
+        {/* Search wins over the Outbox for the same reason it wins over the
+            selected folder: results span everything, and the user is looking
+            at them. Clearing the search returns to whichever is selected. */}
         {isSearchMode ? (
           <MailList
             key="search"
-            messages={searchResults}
+            messages={displayedMessages}
             activeMessageId={activeMessageId}
             loading={loadingSearch && searchResults.length === 0}
             loadingMore={loadingMoreSearch}
@@ -1642,6 +1739,8 @@ export default function MailPage() {
             filterTagNames={selectedLabelNames}
             aiEnabled={aiEnabled}
           />
+        ) : outboxOpen ? (
+          <OutboxList onEdit={restoreQueued} />
         ) : (
           <>
             {hasAnyTriageCard && TRIAGE_CHIPS.some((c) => (triageLabelCounts[c.id] ?? 0) > 0) && (
@@ -1674,7 +1773,7 @@ export default function MailPage() {
             )}
             <MailList
               key="regular"
-              messages={triageFilteredMessages}
+              messages={displayedMessages}
               activeMessageId={activeMessageId}
               loading={loadingMessages && messages.length === 0}
               loadingMore={loadingMore}
@@ -1732,6 +1831,7 @@ export default function MailPage() {
             invalidateMessages();
             setThreadRefreshKey((k) => k + 1);
           }}
+          onRestoreQueued={restoreQueued}
           onQuickReply={openQuickReply}
           onDelete={deleteMessage}
           onToggleStar={toggleStar}
@@ -1848,6 +1948,11 @@ export default function MailPage() {
         initialBcc={composeDraftProps?.bcc}
         initialSubject={composeDraftProps?.subject}
         initialBody={composeDraftProps?.body}
+        initialReplyToId={composeDraftProps?.replyToId}
+        initialBodyIsFinal={composeDraftProps?.bodyIsFinal}
+        initialAttachments={composeDraftProps?.attachments}
+        initialForwarded={composeDraftProps?.forwarded}
+        onRestoreQueued={restoreQueued}
       />
 
       <KeyboardShortcutsModal

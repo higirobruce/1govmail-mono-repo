@@ -24,6 +24,16 @@ import {
   Clock, FileText, Calendar, Files, PenLine,
 } from 'lucide-react';
 import { api, type Doc } from '@/lib/api';
+import { useOffline } from '@/lib/offline/provider';
+import { SendInFlightError } from '@/lib/offline/outbox';
+import {
+  MAIL_SEND_KIND,
+  type ForwardedSource,
+  type MailSendMessage,
+  type MailSendPayload,
+} from '@/lib/offline/mailSend';
+import { validateCompose, type ComposeField } from '@/lib/mail/validateCompose';
+import { uuid } from '@/lib/uuid';
 import { sanitizeEmailHtml } from '@/lib/sanitize';
 import { generateDocPdfBlob } from '@/lib/docExport';
 import { textToHtml } from '@/lib/ai/textToHtml';
@@ -74,6 +84,9 @@ const FontSize = Extension.create({
 
 export type ComposeMode = 'new' | 'reply' | 'replyAll' | 'forward';
 
+/** How long a queued send sits in the Outbox before the runner may pick it up. */
+export const UNDO_WINDOW_MS = 5_000;
+
 export interface ComposeMessage {
   id: string;
   subject: string | null;
@@ -103,12 +116,31 @@ interface ComposeModalProps {
   initialBcc?: string[];
   initialSubject?: string;
   initialBody?: string;
+  /** The thread a restored send belongs to. Preferred over originalMessage's id,
+   *  which is whatever the host has open — not necessarily what was replied to. */
+  initialReplyToId?: string;
+  /** Files the user had already attached, handed back by a restore. They came
+   *  out of IndexedDB intact (File survives the round trip — measured in
+   *  Chrome 158), so a restored composer really does hold them again. */
+  initialAttachments?: File[];
+  /** Attachments of the message being forwarded, plus the id of that message.
+   *  A restored forward has no originalMessage to re-derive either from. */
+  initialForwarded?: ForwardedSource;
+  /** The body is already the finished message: it carries its quoted original
+   *  and its signature because it went through a full compose before being
+   *  queued. Set when reopening a send that was undone or edited out of the
+   *  Outbox, so nothing is appended to it a second time. */
+  initialBodyIsFinal?: boolean;
   /** When true and originalMessage is present, automatically run Suggest Reply
    *  once the modal opens. Used by the thread toolbar's Quick Reply action. */
   autoSuggestReply?: boolean;
   /** Render in-flow (a card below the message being answered) instead of the
    *  detached floating window. Used by the thread view for replies. */
   inline?: boolean;
+  /** Called when a queued send is cancelled during the undo window, or when
+   *  an Outbox row is edited. The host reopens a composer from the payload.
+   *  Omitted: the op is still cancelled and the draft stays in /Drafts. */
+  onRestoreQueued?: (payload: MailSendPayload) => void;
 }
 
 // ── Email chip input ──────────────────────────────────────────────────────────
@@ -242,10 +274,31 @@ const TITLE: Record<ComposeMode, string> = { new: 'New Message', reply: 'Reply',
 export default function ComposeModal({
   open, mode, originalMessage, onClose, onSent,
   initialDraftZimbraId, initialTo, initialCc, initialBcc, initialSubject, initialBody,
+  initialReplyToId, initialBodyIsFinal,
+  initialAttachments, initialForwarded,
   autoSuggestReply,
   inline = false,
+  onRestoreQueued,
 }: ComposeModalProps) {
   const user = useAuthStore((s) => s.user);
+
+  // A caller that supplies recipients has already decided who this message goes
+  // to — a restored send carries the addresses the user actually typed. The
+  // composer must then not re-derive To/Cc/Subject, nor the thread it replies
+  // to, from whatever message the host has open: reply to B, navigate to C,
+  // Outbox > Edit, and the text written for B would leave addressed to C.
+  //
+  // HAZARD: this reads "the caller supplied recipients" and treats it as "this
+  // message is already complete". Today those coincide — the only caller that
+  // supplies recipients for a reply is a restore. A future caller wanting
+  // "reply to this message, but pre-addressed to X" would silently lose the
+  // derived Cc, the "Re:" subject and the thread id. If that caller appears,
+  // key this on `initialBodyIsFinal` (which every restore sets) instead.
+  const callerAddressed = initialTo !== undefined;
+
+  // Sends go through the Outbox, so the message is durable before the panel
+  // closes and no failure path can throw it away.
+  const { enqueue, discardSend } = useOffline();
 
   // Attachment controls disappear when the institution switched uploads off:
   // the server refuses the send, so offering the button is a dead end.
@@ -309,11 +362,24 @@ export default function ComposeModal({
   const [subject, setSubject] = useState('');
   const [showCcBcc, setShowCcBcc] = useState(false);
   const [sending, setSending] = useState(false);
+  /**
+   * Re-entrancy guard for handleSend. Awaiting the enqueue keeps the panel
+   * mounted and the Send button live, and ⌘+Enter reaches handleSend through
+   * a ref that `disabled` never gated — so without this a second invocation
+   * queues a second op under a second idempotency key, which the Outbox has
+   * no way to collapse: two real deliveries. The ref is the gate; `sending`
+   * only greys the button.
+   */
+  const sendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-
-  // ── Undo send ──────────────────────────────────────────────────────────────
-  const undoCancelledRef = useRef(false);
-  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Which field the last failed validation named, for the invalid styling. */
+  const [invalidField, setInvalidField] = useState<ComposeField | null>(null);
+  /** Editing the field we complained about takes the complaint back down. */
+  const clearInvalid = (field: ComposeField) => {
+    if (invalidField !== field) return;
+    setInvalidField(null);
+    setError(null);
+  };
 
   // ── Scheduled send ─────────────────────────────────────────────────────────
   const [showSchedule, setShowSchedule] = useState(false);
@@ -357,6 +423,8 @@ export default function ComposeModal({
   const [aiAction, setAiAction] = useState<'rewrite' | 'suggest'>('rewrite');
   const [replyIntent, setReplyIntent] = useState<ReplyIntent>('auto');
   const [replyLength, setReplyLength] = useState<ReplyLength>('standard');
+  // The intent/length pills are visibility-only behind this; the default path never needs them.
+  const [aiOptionsOpen, setAiOptionsOpen] = useState(false);
   // Set when the incoming email contains text addressed to the model rather
   // than to the reader. Prompt-level defenses do not hold on small local
   // models, so the reviewer is the control that does — say so plainly.
@@ -425,6 +493,13 @@ export default function ComposeModal({
 
   // ── Signature injection state ─────────────────────────────────────────────
   const sigInserted = useRef(false);
+
+  // Content the open-effect wanted to put in the editor before the editor
+  // existed. TipTap is created with immediatelyRender:false, so on a fresh
+  // mount `editor` is null for the first render and the open-effect's
+  // setContent is a no-op — which silently dropped every restored body handed
+  // to a composer that mounts on open, such as the thread's inline reply.
+  const pendingContent = useRef<string | null>(null);
 
   // ── Draft auto-save state ─────────────────────────────────────────────────
   const [savedDraftId, setSavedDraftId] = useState<string | null>(null);
@@ -497,12 +572,30 @@ export default function ComposeModal({
   useEffect(() => {
     if (!open) {
       sigInserted.current = false;
+      // Nothing parked survives a close: the next open seeds its own content.
+      pendingContent.current = null;
       return;
     }
+    // Applies now when the editor exists, otherwise leaves the content for the
+    // editor-keyed effect below to apply the moment it does.
+    const applyContent = (html: string) => {
+      if (editor) {
+        editor.commands.setContent(html);
+        pendingContent.current = null;
+        return;
+      }
+      pendingContent.current = html;
+    };
+
     setError(null);
+    setInvalidField(null);
+    sendingRef.current = false;
     setSending(false);
-    setAttachments([]);
-    setForwardedAttachments([]);
+    // A restore hands these back; everything else opens with none. Resetting
+    // unconditionally is what silently emptied a restored memo of its PDF:
+    // the composer came back looking complete with the file gone.
+    setAttachments(initialAttachments ?? []);
+    setForwardedAttachments(initialForwarded?.parts ?? []);
     setSavedDraftId(initialDraftZimbraId ?? null);
     setDraftStatus('idle');
     setMinimised(false);
@@ -510,20 +603,20 @@ export default function ComposeModal({
     setReplyLength('standard');
     sigInserted.current = false; // reset so injection fires fresh on this open
 
-    if (mode === 'new' || !originalMessage) {
+    if (mode === 'new' || !originalMessage || callerAddressed) {
       if (initialTo || initialDraftZimbraId) {
         setTo(initialTo ?? []);
         setCc(initialCc ?? []);
         setBcc(initialBcc ?? []);
         setSubject(initialSubject ?? '');
         setShowCcBcc((initialCc?.length ?? 0) > 0 || (initialBcc?.length ?? 0) > 0);
-        editor?.commands.setContent(initialBody || '<p></p>');
+        applyContent(initialBody || '<p></p>');
         return;
       }
       setTo([]); setCc([]); setBcc([]);
       setSubject('');
       setShowCcBcc(false);
-      editor?.commands.setContent('<p></p>');
+      applyContent('<p></p>');
       setTimeout(() => editor?.commands.focus(), 50);
       return;
     }
@@ -580,11 +673,26 @@ export default function ComposeModal({
     // A carried-over draft (e.g. typed in the mini-composer before expanding to
     // the full editor) seeds the content here; otherwise replies/forwards start
     // blank — the quoted original is appended separately at send time.
-    editor?.commands.setContent(initialBody || '<p></p>');
+    applyContent(initialBody || '<p></p>');
     if (mode !== 'forward') {
       setTimeout(() => editor?.commands.focus(), 50);
     }
   }, [open, mode, originalMessage, user?.email, initialBody]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Deferred initial content ───────────────────────────────────────────────
+  // The effect above runs before TipTap has built the editor on a fresh mount,
+  // so the content it wanted is parked in a ref and applied here, once, as soon
+  // as the instance appears. Declared between the open-effect and the signature
+  // effect so the signature is appended to the restored body rather than
+  // replacing an editor that only looks empty.
+  //
+  // `pendingContent` is cleared on application and is only ever set by the
+  // open-effect, so this can never fire again over what the user has typed.
+  useEffect(() => {
+    if (!editor || pendingContent.current === null) return;
+    editor.commands.setContent(pendingContent.current);
+    pendingContent.current = null;
+  }, [editor]);
 
   // ── Signature injection ────────────────────────────────────────────────────
   // `editor` is in the dep array so this effect re-runs automatically when
@@ -596,7 +704,10 @@ export default function ComposeModal({
   // The pre-populate effect above is declared first so React always runs it
   // before this one, guaranteeing sigInserted is reset before we try to inject.
   useEffect(() => {
-    if (!editor || !open || sigInserted.current || initialDraftZimbraId || !signatureHtml) return;
+    // initialBodyIsFinal for the same reason as initialDraftZimbraId: that body
+    // already went through a compose, signature and all. Appending another one
+    // is the same defect as re-quoting the original.
+    if (!editor || !open || sigInserted.current || initialDraftZimbraId || initialBodyIsFinal || !signatureHtml) return;
     sigInserted.current = true;
     const sigNode = `<div data-sig="1">${signatureHtml}</div>`;
     if (editor.getText().trim().length === 0) {
@@ -611,7 +722,7 @@ export default function ComposeModal({
         .focus('start')
         .run();
     }
-  }, [editor, open, signatureHtml, initialDraftZimbraId]);
+  }, [editor, open, signatureHtml, initialDraftZimbraId, initialBodyIsFinal]);
 
   // ── Explicit save draft ───────────────────────────────────────────────────
   // Autosave was removed by product decision: users save drafts explicitly via
@@ -942,71 +1053,141 @@ export default function ComposeModal({
     return () => clearTimeout(t);
   }, [open, autoSuggestReply, originalMessage, aiEnabled, editor, handleSuggestReply]);
 
-  // ── Send (with 5-second undo window) ──────────────────────────────────────
+  // ── Send (validate, queue, then close) ────────────────────────────────────
+  // The message is handed to the Outbox before the panel goes away, so a
+  // missing subject, a dead VPN or a Zimbra timeout can no longer lose it.
   const handleSend = async () => {
-    if (to.length === 0) { setError('Please add at least one recipient'); return; }
+    if (sendingRef.current) return;
+    const invalid = validateCompose({ to, subject });
+    if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     setError(null);
+    setInvalidField(null);
+
     const currentHtml = editor?.getHTML() ?? '';
-    const finalBody = buildHtmlBody(currentHtml, mode, originalMessage);
-    const payload = {
+    // A restored body already ends in the quoted original; quoting again would
+    // append the thread a second time on every undo-and-resend.
+    const finalBody = initialBodyIsFinal ? currentHtml : buildHtmlBody(currentHtml, mode, originalMessage);
+    // A restored send belongs to the thread it was written for, not to whatever
+    // the host happens to have open now. Only a composer that derived its
+    // recipients from originalMessage may take its thread id from there too.
+    const replyTargetId = initialReplyToId ?? (callerAddressed ? undefined : originalMessage?.id);
+    // Forwarded parts belong to the message they came from. On a restored
+    // forward there is no originalMessage to ask, so the id travelled with
+    // the payload — reading originalMessage!.id there would have thrown.
+    const forwardedMid = initialForwarded?.mid ?? originalMessage?.id;
+    const forwarding = mode === 'forward' && forwardedAttachments.length > 0 && !!forwardedMid;
+    const message: MailSendMessage = {
       to,
       ...(cc.length > 0 ? { cc } : {}),
       ...(bcc.length > 0 ? { bcc } : {}),
       subject,
       body: finalBody,
-      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: originalMessage?.id, replyType: 'r' } : {}),
-      ...(mode === 'forward' ? { replyToId: originalMessage?.id, replyType: 'w' } : {}),
-      ...(mode === 'forward' && forwardedAttachments.length > 0
-        ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: originalMessage!.id, part: a.id })) }
+      ...(mode === 'reply' || mode === 'replyAll' ? { replyToId: replyTargetId, replyType: 'r' as const } : {}),
+      ...(mode === 'forward' ? { replyToId: replyTargetId, replyType: 'w' as const } : {}),
+      ...(forwarding
+        ? { forwardedAttachments: forwardedAttachments.map((a) => ({ mid: forwardedMid!, part: a.id })) }
         : {}),
     };
+    const payload: MailSendPayload = {
+      message,
+      attachments,
+      savedDraftId,
+      compose: { mode },
+      ...(forwarding ? { forwarded: { mid: forwardedMid!, parts: forwardedAttachments } } : {}),
+    };
+    // A plain string, captured by value, so the failure toast can name the
+    // message without reaching back into a component that no longer exists.
+    const recipients = to.join(', ');
 
-    undoCancelledRef.current = false;
-    // Dismiss the compose modal immediately so it feels fast
-    onSent?.(); onClose();
-    if (savedDraftId) { api.mail.discardDraft(savedDraftId).catch(() => {}); }
-
-    // Show undo toast for 5 seconds
-    const toastId = toast.message('Sending in 5 seconds…', {
-      duration: 5200,
-      action: {
-        label: 'Undo',
-        onClick: () => {
-          undoCancelledRef.current = true;
-          if (undoTimerRef.current) clearTimeout(undoTimerRef.current);
-          toast.success('Send cancelled');
+    // Fresh per send: keying this on savedDraftId would make a second send
+    // from the same draft dedupe into the first and vanish silently.
+    let opId: string;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      opId = await enqueue({
+        kind: MAIL_SEND_KIND,
+        payload,
+        idempotencyKey: uuid(),
+        // At most once — the server has no idempotency key, so a retry would
+        // be a real second delivery. Keep the row so the user can retry by hand.
+        maxAttempts: 1,
+        retainOnFailure: true,
+        notBefore: Date.now() + UNDO_WINDOW_MS,
+        // A failed send was the only queued op that told the user nothing:
+        // "Sending in 5 seconds…", then silence, and a red 1 on a sidebar
+        // row that had only just appeared. A message someone believes they
+        // sent and which silently did not is worse than an error.
+        //
+        // This lives in the provider's ref map and outlives this component —
+        // the panel is already closed by the time it can fire. So it closes
+        // over nothing that dies with the panel: `toast` is a module import
+        // and `recipients` is a plain string captured by value.
+        onFailed: (errMessage) => {
+          toast.error(`Not sent to ${recipients}`, {
+            description: `${errMessage}. It is waiting in your Outbox — retry, edit or discard it there.`,
+          });
         },
-      },
-    });
+      });
+    } catch (err: unknown) {
+      // Nothing is queued, so the panel must stay open — it is the only copy.
+      const msg = err instanceof Error ? err.message : 'Could not queue the message';
+      sendingRef.current = false;
+      setSending(false);
+      setError(msg);
+      toast.error('Could not queue the message', { description: msg });
+      return;
+    }
+    sendingRef.current = false;
+    setSending(false);
 
-    undoTimerRef.current = setTimeout(async () => {
-      if (undoCancelledRef.current) return;
+    // Safe now: the payload outlives this component.
+    onSent?.(); onClose();
+
+    const cancel = async () => {
       try {
-        if (attachments.length > 0) {
-          await api.mail.sendWithFiles(payload, attachments);
-        } else {
-          await api.mail.send(payload);
-        }
-        toast.dismiss(toastId);
-        toast.success('Message sent');
-      } catch (err: any) {
-        const msg = err.message ?? 'Failed to send message';
-        toast.error('Failed to send', { description: msg });
+        await discardSend(opId);
+      } catch (err: unknown) {
+        // The op is still queued and will go out. Saying so beats handing
+        // back a composer whose message is also on its way.
+        toast.error(
+          err instanceof SendInFlightError
+            ? 'Too late to undo — this message is already being sent'
+            : 'Could not cancel the send',
+        );
+        return;
       }
-    }, 5000);
+      onRestoreQueued?.(payload);
+    };
+
+    toast.message('Sending in 5 seconds…', {
+      duration: UNDO_WINDOW_MS + 200,
+      action: { label: 'Undo', onClick: () => { void cancel(); } },
+    });
   };
 
   // ── Scheduled Send ────────────────────────────────────────────────────────
+  // Not queued: scheduling is a server-side feature, and the server owns the
+  // delivery once it has accepted the request.
   const handleScheduledSend = async () => {
-    if (to.length === 0) { setError('Please add at least one recipient'); return; }
+    // The same re-entrancy guard handleSend uses, for the same reason: the
+    // request is awaited while the panel stays mounted and the button live,
+    // so two clicks schedule two messages. The server accepts both, and
+    // nothing downstream collapses them — two real deliveries.
+    if (sendingRef.current) return;
+    const invalid = validateCompose({ to, subject });
+    if (invalid) { setError(invalid.message); setInvalidField(invalid.field); return; }
     if (!scheduleDateTime) { setError('Please pick a date to schedule'); return; }
     setError(null);
+    setInvalidField(null);
 
     const sendAt = new Date(scheduleDateTime);
     if (sendAt <= new Date()) { setError('Scheduled time must be in the future'); return; }
 
     const currentHtml = editor?.getHTML() ?? '';
     const finalBody = buildHtmlBody(currentHtml, mode, originalMessage);
+    sendingRef.current = true;
+    setSending(true);
     try {
       await api.mail.scheduleMessage({
         sendAt: sendAt.toISOString(),
@@ -1016,10 +1197,16 @@ export default function ComposeModal({
         subject,
         body: finalBody,
       });
+      sendingRef.current = false;
+      setSending(false);
       toast.success(`Message scheduled for ${sendAt.toLocaleString()}`);
       if (savedDraftId) { api.mail.discardDraft(savedDraftId).catch(() => {}); }
       onSent?.(); onClose();
     } catch (err: any) {
+      // Nothing was accepted, so the panel stays open and the button comes
+      // back: this is the only copy of the message.
+      sendingRef.current = false;
+      setSending(false);
       const msg = err.message ?? 'Failed to schedule message';
       setError(msg); toast.error('Schedule failed', { description: msg });
     }
@@ -1058,7 +1245,7 @@ export default function ComposeModal({
             // phone widths. ≥sm: anchored bottom-right at the 680px compose width.
             minimised
               ? 'h-auto rounded-2xl inset-x-2 bottom-2 w-auto sm:inset-x-auto sm:bottom-4 sm:right-4 sm:w-[680px]'
-              : 'inset-0 w-auto rounded-none sm:rounded-2xl sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[680px] sm:max-h-[calc(100vh-2rem)]',
+              : 'inset-0 w-auto rounded-none sm:rounded-2xl sm:inset-auto sm:bottom-4 sm:right-4 sm:w-[680px] lg:w-[920px] [@media(min-width:1440px)]:w-[1040px] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-2rem)]',
           ),
     )}>
       {/* ── Header ── */}
@@ -1098,7 +1285,7 @@ export default function ComposeModal({
                 {user?.displayName ? `${user.displayName} <${user.email}>` : user?.email}
               </span>
             </div>
-            <EmailChipInput label="To" value={to} onChange={setTo} placeholder="recipients@example.com" autoFocus={mode === 'forward'} />
+            <EmailChipInput label="To" value={to} onChange={(next) => { setTo(next); clearInvalid('to'); }} placeholder="recipients@example.com" autoFocus={mode === 'forward'} />
             {!showCcBcc ? (
               <button type="button" onClick={() => setShowCcBcc(true)}
                 className="ml-16 text-ui text-ink-3 hover:text-primary transition-colors flex items-center gap-1">
@@ -1116,7 +1303,11 @@ export default function ComposeModal({
             )}
             <div className="flex items-center gap-2">
               <Label className="text-ui font-medium text-ink-3 uppercase tracking-[0.06em] shrink-0 w-14 text-right">Subject</Label>
-              <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="Subject"
+              <Input
+                value={subject}
+                onChange={(e) => { setSubject(e.target.value); clearInvalid('subject'); }}
+                placeholder="Subject"
+                aria-invalid={invalidField === 'subject'}
                 className="flex-1 h-8 bg-muted/30 border-border focus-visible:border-primary/50 focus-visible:ring-primary/20 text-body" />
             </div>
           </div>
@@ -1153,251 +1344,277 @@ export default function ComposeModal({
 
           {/* ── Body area ── */}
           <div className="flex-1 min-h-0 overflow-y-auto">
-            <div className="px-5 py-4 flex flex-col">
+            <div className="@container px-5 py-4">
+              <div className={cn(
+                // One column by default: below 760px of container the AI panel stacks
+                // *below* the draft, in normal flow. The second 320px column exists only
+                // while the panel is open — a closed panel must never narrow the draft.
+                // overflow-x-clip keeps the panel's slide-in from flashing a scrollbar.
+                'grid grid-cols-1 overflow-x-clip',
+                // One `gap-3` serves both: the row gap when stacked, the column gap
+                // when split. It only applies while there is a second thing to space.
+                rewriteOpen && 'gap-3 @[760px]:grid-cols-[1fr_320px]',
+              )}>
+                <div className="min-w-0 flex flex-col">
 
-              {/* Rich-text toolbar */}
-              <div className="flex items-center gap-0.5 pb-2 mb-2 border-b border-border-faint flex-wrap">
+                  {/* Rich-text toolbar */}
+                  <div className="flex items-center gap-0.5 pb-2 mb-2 border-b border-border-faint flex-wrap">
 
-                {/* Font family */}
-                <select
-                  value={currentFontFamily}
-                  onChange={(e) => {
-                    if (e.target.value) editor?.chain().focus().setFontFamily(e.target.value).run();
-                    else editor?.chain().focus().unsetFontFamily().run();
-                  }}
-                  className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 mr-0.5"
-                  title="Font family"
-                >
-                  {FONT_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-                </select>
+                    {/* Font family */}
+                    <select
+                      value={currentFontFamily}
+                      onChange={(e) => {
+                        if (e.target.value) editor?.chain().focus().setFontFamily(e.target.value).run();
+                        else editor?.chain().focus().unsetFontFamily().run();
+                      }}
+                      className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 mr-0.5"
+                      title="Font family"
+                    >
+                      {FONT_FAMILIES.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
+                    </select>
 
-                {/* Font size */}
-                <select
-                  value={currentFontSize}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val) editor?.chain().focus().setMark('textStyle', { fontSize: `${val}px` }).run();
-                  }}
-                  className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 w-14 mr-0.5"
-                  title="Font size"
-                >
-                  {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
-                </select>
+                    {/* Font size */}
+                    <select
+                      value={currentFontSize}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val) editor?.chain().focus().setMark('textStyle', { fontSize: `${val}px` }).run();
+                      }}
+                      className="hidden sm:block h-6 text-micro font-normal bg-muted/30 border border-border rounded px-1 text-foreground focus:outline-none focus:border-primary/50 w-14 mr-0.5"
+                      title="Font size"
+                    >
+                      {FONT_SIZES.map((s) => <option key={s} value={s}>{s}</option>)}
+                    </select>
 
-                {/* Text colour */}
-                <button
-                  type="button"
-                  title="Text colour"
-                  onMouseDown={(e) => { e.preventDefault(); colorInputRef.current?.click(); }}
-                  className="hidden sm:block relative p-1.5 rounded hover:bg-muted/60 transition-colors"
-                >
-                  <span className="text-micro font-bold leading-none" style={{ color: currentColor ?? 'currentColor' }}>A</span>
-                  <span className="block h-[3px] w-4 rounded-sm mt-0.5" style={{ backgroundColor: currentColor ?? 'var(--foreground)' }} />
-                </button>
-                <input
-                  ref={colorInputRef}
-                  type="color"
-                  className="sr-only"
-                  defaultValue="#000000"
-                  onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
-                />
-
-                <div className="hidden sm:block w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                {/* Formatting */}
-                <ToolbarBtn title="Bold (⌘B)" onClick={() => editor?.chain().focus().toggleBold().run()} active={editor?.isActive('bold')}>
-                  <Bold className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Italic (⌘I)" onClick={() => editor?.chain().focus().toggleItalic().run()} active={editor?.isActive('italic')}>
-                  <Italic className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Underline (⌘U)" onClick={() => editor?.chain().focus().toggleUnderline().run()} active={editor?.isActive('underline')}>
-                  <UnderlineIcon className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Strikethrough" className="hidden sm:block" onClick={() => editor?.chain().focus().toggleStrike().run()} active={editor?.isActive('strike')}>
-                  <Strikethrough className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                <ToolbarBtn title="Ordered list" onClick={() => editor?.chain().focus().toggleOrderedList().run()} active={editor?.isActive('orderedList')}>
-                  <ListOrdered className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <ToolbarBtn title="Bullet list" onClick={() => editor?.chain().focus().toggleBulletList().run()} active={editor?.isActive('bulletList')}>
-                  <List className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                <ToolbarBtn
-                  title={editor?.isActive('link') ? 'Remove link' : 'Insert link'}
-                  onClick={() => {
-                    if (editor?.isActive('link')) {
-                      editor.chain().focus().unsetLink().run();
-                    } else {
-                      const url = window.prompt('Enter URL (e.g. https://example.com):');
-                      if (url) editor?.chain().focus().setLink({ href: url }).run();
-                    }
-                  }}
-                  active={editor?.isActive('link')}
-                >
-                  <Link2 className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-
-                <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
-
-                {/* File attach */}
-                {attachmentUpload && (<>
-                <ToolbarBtn title="Attach file" onClick={() => fileInputRef.current?.click()}>
-                  <Paperclip className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    const files = Array.from(e.target.files ?? []);
-                    if (files.length) setAttachments((prev) => [...prev, ...files]);
-                    e.target.value = '';
-                  }}
-                />
-
-                {/* Attach doc from Docs module */}
-                <ToolbarBtn title="Attach document" onClick={() => setShowDocPicker(true)}>
-                  <Files className="w-3.5 h-3.5" />
-                </ToolbarBtn>
-                </>)}
-
-                {/* Templates */}
-                {(templates as any[]).length > 0 && (
-                  <div ref={templatesRef} className="relative">
-                    <ToolbarBtn title="Insert template" onClick={() => setShowTemplates((v) => !v)} active={showTemplates}>
-                      <FileText className="w-3.5 h-3.5" />
-                    </ToolbarBtn>
-                    {showTemplates && (
-                      <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
-                        <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                          Templates
-                        </p>
-                        <ul className="py-1 max-h-52 overflow-y-auto">
-                          {(templates as any[]).map((t) => (
-                            <li key={t.id}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  if (t.subject && !subject) setSubject(t.subject);
-                                  editor?.chain().focus().insertContent(t.body).run();
-                                  setShowTemplates(false);
-                                }}
-                                className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                              >
-                                {t.name}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Rewrite (AI) — labeled pill, not a ghost icon: the AI
-                    features earn their visibility. */}
-                {aiEnabled && (
-                  <div ref={rewriteRef} className="relative">
+                    {/* Text colour */}
                     <button
                       type="button"
-                      title="Rewrite with AI"
-                      onMouseDown={(e) => { e.preventDefault(); setShowRewrite((v) => !v); }}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-ui font-medium transition-colors',
-                        showRewrite || rewriteOpen
-                          ? 'bg-primary/15 text-primary'
-                          : 'bg-primary/10 text-primary hover:bg-primary/20',
-                      )}
+                      title="Text colour"
+                      onMouseDown={(e) => { e.preventDefault(); colorInputRef.current?.click(); }}
+                      className="hidden sm:block relative p-1.5 rounded hover:bg-muted/60 transition-colors"
                     >
-                      <PenLine className="w-3.5 h-3.5" />
-                      AI
+                      <span className="text-micro font-bold leading-none" style={{ color: currentColor ?? 'currentColor' }}>A</span>
+                      <span className="block h-[3px] w-4 rounded-sm mt-0.5" style={{ backgroundColor: currentColor ?? 'var(--foreground)' }} />
                     </button>
-                    {showRewrite && (
-                      <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
-                        {originalMessage && (
-                          <>
+                    <input
+                      ref={colorInputRef}
+                      type="color"
+                      className="sr-only"
+                      defaultValue="#000000"
+                      onChange={(e) => editor?.chain().focus().setColor(e.target.value).run()}
+                    />
+
+                    <div className="hidden sm:block w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    {/* Formatting */}
+                    <ToolbarBtn title="Bold (⌘B)" onClick={() => editor?.chain().focus().toggleBold().run()} active={editor?.isActive('bold')}>
+                      <Bold className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Italic (⌘I)" onClick={() => editor?.chain().focus().toggleItalic().run()} active={editor?.isActive('italic')}>
+                      <Italic className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Underline (⌘U)" onClick={() => editor?.chain().focus().toggleUnderline().run()} active={editor?.isActive('underline')}>
+                      <UnderlineIcon className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Strikethrough" className="hidden sm:block" onClick={() => editor?.chain().focus().toggleStrike().run()} active={editor?.isActive('strike')}>
+                      <Strikethrough className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    <ToolbarBtn title="Ordered list" onClick={() => editor?.chain().focus().toggleOrderedList().run()} active={editor?.isActive('orderedList')}>
+                      <ListOrdered className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <ToolbarBtn title="Bullet list" onClick={() => editor?.chain().focus().toggleBulletList().run()} active={editor?.isActive('bulletList')}>
+                      <List className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    <ToolbarBtn
+                      title={editor?.isActive('link') ? 'Remove link' : 'Insert link'}
+                      onClick={() => {
+                        if (editor?.isActive('link')) {
+                          editor.chain().focus().unsetLink().run();
+                        } else {
+                          const url = window.prompt('Enter URL (e.g. https://example.com):');
+                          if (url) editor?.chain().focus().setLink({ href: url }).run();
+                        }
+                      }}
+                      active={editor?.isActive('link')}
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+
+                    <div className="w-px h-4 bg-border-faint mx-1 shrink-0" />
+
+                    {/* File attach */}
+                    {attachmentUpload && (<>
+                    <ToolbarBtn title="Attach file" onClick={() => fileInputRef.current?.click()}>
+                      <Paperclip className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      multiple
+                      className="hidden"
+                      onChange={(e) => {
+                        const files = Array.from(e.target.files ?? []);
+                        if (files.length) setAttachments((prev) => [...prev, ...files]);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    {/* Attach doc from Docs module */}
+                    <ToolbarBtn title="Attach document" onClick={() => setShowDocPicker(true)}>
+                      <Files className="w-3.5 h-3.5" />
+                    </ToolbarBtn>
+                    </>)}
+
+                    {/* Templates */}
+                    {(templates as any[]).length > 0 && (
+                      <div ref={templatesRef} className="relative">
+                        <ToolbarBtn title="Insert template" onClick={() => setShowTemplates((v) => !v)} active={showTemplates}>
+                          <FileText className="w-3.5 h-3.5" />
+                        </ToolbarBtn>
+                        {showTemplates && (
+                          <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
                             <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                              Reply
+                              Templates
                             </p>
-                            <ul className="py-1 border-b border-border-faint">
-                              <li>
-                                <button
-                                  type="button"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    void handleSuggestReply();
-                                  }}
-                                  className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                                >
-                                  Suggest reply
-                                </button>
-                              </li>
+                            <ul className="py-1 max-h-52 overflow-y-auto">
+                              {(templates as any[]).map((t) => (
+                                <li key={t.id}>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      if (t.subject && !subject) { setSubject(t.subject); clearInvalid('subject'); }
+                                      editor?.chain().focus().insertContent(t.body).run();
+                                      setShowTemplates(false);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                  >
+                                    {t.name}
+                                  </button>
+                                </li>
+                              ))}
                             </ul>
-                          </>
+                          </div>
                         )}
-                        <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
-                          Rewrite
-                        </p>
-                        <ul className="py-1">
-                          {([
-                            { id: 'paraphrase', label: 'Paraphrase' },
-                            { id: 'formal', label: 'More formal' },
-                            { id: 'concise', label: 'More concise' },
-                            { id: 'friendly', label: 'Friendlier' },
-                            { id: 'grammar', label: 'Fix grammar' },
-                          ] as { id: RewriteMode; label: string }[]).map((opt) => (
-                            <li key={opt.id}>
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  void handleRewrite(opt.id);
-                                }}
-                                className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
-                              >
-                                {opt.label}
-                              </button>
-                            </li>
-                          ))}
-                        </ul>
+                      </div>
+                    )}
+
+                    {/* Rewrite (AI) — labeled pill, not a ghost icon: the AI
+                        features earn their visibility. */}
+                    {aiEnabled && (
+                      <div ref={rewriteRef} className="relative">
+                        <button
+                          type="button"
+                          title="Rewrite with AI"
+                          onMouseDown={(e) => { e.preventDefault(); setShowRewrite((v) => !v); }}
+                          className={cn(
+                            'inline-flex items-center gap-1.5 shrink-0 whitespace-nowrap px-2.5 py-1 rounded-full text-ui font-medium transition-colors',
+                            showRewrite || rewriteOpen
+                              ? 'bg-primary/15 text-primary'
+                              : 'bg-primary/10 text-primary hover:bg-primary/20',
+                          )}
+                        >
+                          <PenLine className="w-3.5 h-3.5" />
+                          AI
+                        </button>
+                        {showRewrite && (
+                          <div className="absolute left-0 top-full mt-1 z-50 bg-popover border border-border rounded-xl shadow-lg overflow-hidden min-w-[200px]">
+                            {originalMessage && (
+                              <>
+                                <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
+                                  Reply
+                                </p>
+                                <ul className="py-1 border-b border-border-faint">
+                                  <li>
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        void handleSuggestReply();
+                                      }}
+                                      className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                    >
+                                      Suggest reply
+                                    </button>
+                                  </li>
+                                </ul>
+                              </>
+                            )}
+                            <p className="px-3 py-1.5 text-micro font-semibold text-ink-3 uppercase tracking-[0.06em] border-b border-border-faint">
+                              Rewrite
+                            </p>
+                            <ul className="py-1">
+                              {([
+                                { id: 'paraphrase', label: 'Paraphrase' },
+                                { id: 'formal', label: 'More formal' },
+                                { id: 'concise', label: 'More concise' },
+                                { id: 'friendly', label: 'Friendlier' },
+                                { id: 'grammar', label: 'Fix grammar' },
+                              ] as { id: RewriteMode; label: string }[]).map((opt) => (
+                                <li key={opt.id}>
+                                  <button
+                                    type="button"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      void handleRewrite(opt.id);
+                                    }}
+                                    className="w-full text-left px-3 py-2 text-ui hover:bg-muted/60 text-foreground transition-colors"
+                                  >
+                                    {opt.label}
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
-                )}
-              </div>
 
-              {/* TipTap editor */}
-              <div className="relative">
-                {editor?.isEmpty && (
-                  <div className="absolute top-0 left-0 text-body text-ink-4 pointer-events-none select-none">
-                    {placeholder}
+                  {/* TipTap editor */}
+                  <div className="relative">
+                    {editor?.isEmpty && (
+                      <div className="absolute top-0 left-0 text-body text-ink-4 pointer-events-none select-none">
+                        {placeholder}
+                      </div>
+                    )}
+                    <EditorContent editor={editor} />
                   </div>
-                )}
-                <EditorContent editor={editor} />
+
+                  {/* Quoted original */}
+                  {sanitizedQuoteHtml && (
+                    <>
+                      <Separator className="my-4 bg-border-faint" />
+                      <div
+                        className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
+                        dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
+                      />
+                    </>
+                  )}
+                </div>
 
                 {aiEnabled && (
                   <aside
                     aria-hidden={!rewriteOpen}
+                    inert={!rewriteOpen}
                     className={cn(
-                      'rounded-xl border border-border bg-card shadow-xl',
-                      // Phone: bottom sheet pinned to the viewport so the draft stays
-                      // visible above it. ≥sm: floating panel beside the editor.
-                      'fixed inset-x-0 bottom-0 max-h-[45vh] z-30 rounded-b-none',
-                      'sm:absolute sm:top-2 sm:right-2 sm:bottom-auto sm:inset-x-auto sm:w-[340px] sm:max-h-[60vh] sm:rounded-b-xl',
-                      'flex flex-col overflow-hidden',
-                      'transition-all duration-200 ease-out',
+                      'rounded-xl border border-border bg-card shadow-xl overflow-hidden',
+                      // Never `fixed`: the composer body is a query container, and a panel
+                      // pinned to the viewport cannot be a column of it. Open at ≥760px it
+                      // is the grid's second column; below that it is the row under the
+                      // draft. Closed it is `display:none` — no column, no row, no height,
+                      // nothing to tab into. `transition-discrete` + `starting:` keep the
+                      // fade/slide on both the enter and the exit despite display:none.
+                      'transition-all duration-200 ease-out transition-discrete',
                       rewriteOpen
-                        ? 'translate-x-0 opacity-100 scale-100'
-                        : 'translate-x-[120%] opacity-0 scale-95 pointer-events-none',
+                        ? 'flex flex-col max-h-[45vh] @[760px]:max-h-none translate-x-0 opacity-100 scale-100 starting:translate-x-[120%] starting:opacity-0 starting:scale-95'
+                        : 'hidden translate-x-[120%] opacity-0 scale-95 pointer-events-none',
                     )}
                   >
                     <div className="flex items-center gap-2 px-3.5 py-2.5 border-b border-border-faint shrink-0">
@@ -1409,6 +1626,18 @@ export default function ComposeModal({
                       </span>
                       {rewriting && (
                         <Loader2 className="w-3 h-3 animate-spin text-ink-3" />
+                      )}
+                      {aiAction === 'suggest' && (
+                        <button
+                          type="button"
+                          onClick={() => setAiOptionsOpen((o) => !o)}
+                          aria-expanded={aiOptionsOpen}
+                          aria-controls="ai-reply-options"
+                          className="inline-flex items-center gap-0.5 text-micro font-normal text-ink-3 hover:text-foreground px-1.5 py-0.5 rounded hover:bg-muted/60 transition-colors"
+                        >
+                          Options
+                          <ChevronDown className={cn('w-3 h-3 transition-transform', aiOptionsOpen && 'rotate-180')} />
+                        </button>
                       )}
                       <button
                         type="button"
@@ -1427,8 +1656,8 @@ export default function ComposeModal({
                           can steer what is suggested here. Read every line before inserting it.
                         </div>
                       )}
-                      {aiAction === 'suggest' && (
-                        <div className="space-y-2">
+                      {aiAction === 'suggest' && aiOptionsOpen && (
+                        <div id="ai-reply-options" className="space-y-2">
                           <div>
                             <p className="text-micro font-normal uppercase tracking-[0.06em] text-ink-3 mb-1">Respond with</p>
                             <div className="flex flex-wrap gap-1">
@@ -1553,17 +1782,6 @@ export default function ComposeModal({
                   </aside>
                 )}
               </div>
-
-              {/* Quoted original */}
-              {sanitizedQuoteHtml && (
-                <>
-                  <Separator className="my-4 bg-border-faint" />
-                  <div
-                    className="text-ui prose prose-sm prose-invert max-w-none prose-a:text-primary opacity-60 pointer-events-none select-none"
-                    dangerouslySetInnerHTML={{ __html: sanitizedQuoteHtml }}
-                  />
-                </>
-              )}
             </div>
           </div>
 
@@ -1577,7 +1795,7 @@ export default function ComposeModal({
                   onChange={setScheduleDateTime}
                   className="flex-1 h-8 text-ui"
                 />
-                <Button size="sm" onClick={handleScheduledSend} disabled={!scheduleDateTime || to.length === 0}
+                <Button size="sm" onClick={handleScheduledSend} disabled={!scheduleDateTime || to.length === 0 || sending}
                   className="h-8 px-3 gap-1.5 bg-primary/90 hover:bg-primary text-primary-foreground">
                   <Calendar className="w-3.5 h-3.5" /> Schedule
                 </Button>
@@ -1619,7 +1837,7 @@ export default function ComposeModal({
               >
                 <Clock className="w-3.5 h-3.5" />
               </Button>
-              <Button size="sm" onClick={handleSend} disabled={to.length === 0}
+              <Button size="sm" onClick={handleSend} disabled={to.length === 0 || sending}
                 className="bg-primary hover:bg-primary/90 text-primary-foreground h-8 px-4 gap-1.5">
                 <Send className="w-3.5 h-3.5" /> Send{attachments.length > 0 ? ` (+${attachments.length})` : ''}
               </Button>

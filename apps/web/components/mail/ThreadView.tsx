@@ -31,6 +31,7 @@ import { downloadAll } from '@/lib/downloadAll';
 import { getPreviewKind } from '@/lib/attachmentPreviewKind';
 import { AttachmentPreview } from './AttachmentPreview';
 import { useAuthStore } from '@/stores/auth.store';
+import type { MailSendPayload } from '@/lib/offline/mailSend';
 import { useAskStore } from '@/stores/ask.store';
 import { cn } from '@/lib/utils';
 import ThreadHeader, { type ThreadParticipant } from './ThreadHeader';
@@ -112,6 +113,16 @@ interface Props {
   /** Called after an inline reply is sent — the parent invalidates lists and
    *  bumps refreshKey so the sent message appears in the thread. */
   onReplySent?: () => void;
+  /** Hand a cancelled send back to the page's own composer. The inline composer
+   *  cannot take it: it renders only while its target is the open thread, and
+   *  the undo window outlives navigating away — restoring into a composer that
+   *  does not render would destroy the only remaining copy of the message.
+   *
+   *  REQUIRED, deliberately. ComposeModal calls this as `onRestoreQueued?.()`,
+   *  so a host that omitted it would compile clean and silently lose every
+   *  undone inline reply: the send is cancelled and nothing takes the message.
+   *  Keeping it required turns that into a compile error. */
+  onRestoreQueued: (payload: MailSendPayload) => void;
   /** Triggered by the thread toolbar's Quick Reply (AI) button. Should open
    *  compose in 'reply' mode and auto-run the suggestReply task. */
   onQuickReply?: (target: any) => void;
@@ -137,6 +148,7 @@ export default function ThreadView({
   onClose,
   onComposeWith,
   onReplySent,
+  onRestoreQueued,
   onQuickReply,
   onDelete,
   onToggleStar,
@@ -450,6 +462,13 @@ export default function ThreadView({
         initialBody={inlineReply.initialBody}
         onClose={() => setInlineReply(null)}
         onSent={() => { setInlineReply(null); onReplySent?.(); }}
+        // A cancelled send goes to the page's composer, not back in here. This
+        // card unmounts as soon as the send is queued and is cleared outright
+        // when the user opens another message, while the undo toast lives on
+        // for five seconds — restoring into it would often restore into
+        // nothing. The page's composer always renders, and takes the whole
+        // message (recipients, subject, thread) rather than just the body.
+        onRestoreQueued={onRestoreQueued}
       />
     </div>
   );

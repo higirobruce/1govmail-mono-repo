@@ -15,6 +15,7 @@ import {
   PanelLeftClose, PanelLeftOpen, Clock, Sun,
 } from 'lucide-react';
 import { useOffline } from '@/lib/offline/provider';
+import { OUTBOX_VIEW_ID } from '@/lib/mail/outboxView';
 import { cn } from '@/lib/utils';
 import { GlobalConfirmDialog } from '@/components/ui/confirm-dialog';
 import { useUIStore } from '@/stores/ui.store';
@@ -147,6 +148,7 @@ function NavItem({
   tourId,
   collapsed,
   collapsedBadge = 'dot',
+  badgeTone = 'neutral',
 }: {
   icon: React.ElementType;
   label: string;
@@ -158,7 +160,10 @@ function NavItem({
   tourId?: string;
   collapsed?: boolean;
   collapsedBadge?: 'count' | 'dot';
+  /** 'destructive' marks the count as a problem (failed sends), not a tally. */
+  badgeTone?: 'neutral' | 'destructive';
 }) {
+  const destructiveBadge = badgeTone === 'destructive';
   const button = (
     <button
       data-tour={tourId}
@@ -196,17 +201,25 @@ function NavItem({
         <>
           <span className={cn(
             'text-micro font-medium px-1.5 py-0.5 rounded-md tabular-nums group-data-[collapsed=true]/sidebar:hidden',
-            active ? 'bg-primary/20 text-primary' : 'bg-muted text-ink-2',
+            destructiveBadge
+              ? 'bg-destructive/15 text-destructive'
+              : active ? 'bg-primary/20 text-primary' : 'bg-muted text-ink-2',
           )}>
             {unread > 99 ? '99+' : unread}
           </span>
           {/* Icon-rail mode: unread shows as a numeric badge or a dot on the icon's corner */}
           {collapsedBadge === 'count' ? (
-            <span className="hidden group-data-[collapsed=true]/sidebar:flex absolute top-0.5 right-1 min-w-4 h-4 px-1 items-center justify-center rounded-full bg-primary text-primary-foreground text-micro leading-none font-semibold tabular-nums">
+            <span className={cn(
+              'hidden group-data-[collapsed=true]/sidebar:flex absolute top-0.5 right-1 min-w-4 h-4 px-1 items-center justify-center rounded-full text-micro leading-none font-semibold tabular-nums',
+              destructiveBadge ? 'bg-destructive text-destructive-foreground' : 'bg-primary text-primary-foreground',
+            )}>
               {unread > 99 ? '99+' : unread}
             </span>
           ) : (
-            <span className="hidden group-data-[collapsed=true]/sidebar:block absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full bg-primary" />
+            <span className={cn(
+              'hidden group-data-[collapsed=true]/sidebar:block absolute top-1 right-1.5 w-1.5 h-1.5 rounded-full',
+              destructiveBadge ? 'bg-destructive' : 'bg-primary',
+            )} />
           )}
         </>
       ))}
@@ -375,6 +388,7 @@ export default function Sidebar({
   onClearLabelFilter,
 }: SidebarProps) {
   const filterEnabled = !!onToggleLabelFilter;
+  const { sends } = useOffline();
   const router = useRouter();
   const { user, logout } = useAuthStore();
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
@@ -502,6 +516,64 @@ export default function Sidebar({
     return { ...sf, id: synced?.id ?? sf.id, unread: badgeCount };
   });
 
+  // The Outbox sits between Drafts and Archive but is NOT a system folder: its
+  // id is a view sentinel, and running it through the `synced?.id ?? sf.id`
+  // resolution above would hand the mail page a folder id the provider has
+  // never heard of. So the row is rendered beside the map, not inside it.
+  const draftsAt = systemFolders.findIndex((f) => f.path === '/Drafts');
+  const outboxAfter = draftsAt >= 0 ? draftsAt + 1 : systemFolders.length;
+  const failedSends = sends.filter((s) => s.status === 'failed').length;
+
+  const renderSystemFolder = (folder: (typeof systemFolders)[number]) => {
+    const canEmpty = !!onEmptyFolder && EMPTYABLE_PATHS.has(folder.path);
+    if (!canEmpty) {
+      return (
+        <NavItem
+          key={folder.id}
+          icon={folder.icon}
+          label={folder.name}
+          unread={folder.unread}
+          active={activeFolderId === folder.id}
+          onClick={() => { onFolderSelect(folder.id); onClose?.(); }}
+          iconBg={folder.iconBg}
+          tourId={folder.id === 'inbox' ? 'inbox' : undefined}
+          collapsed={railMode}
+          collapsedBadge={folder.id === 'inbox' || folder.path === '/Inbox' ? 'count' : 'dot'}
+        />
+      );
+    }
+    return (
+      <div
+        key={folder.id}
+        className="relative group/folderrow"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setFolderMenu({ x: e.clientX, y: e.clientY, folder: { id: folder.id, name: folder.name, isSystem: true } });
+        }}
+      >
+        <NavItem
+          icon={folder.icon}
+          label={folder.name}
+          unread={folder.unread}
+          active={activeFolderId === folder.id}
+          onClick={() => { onFolderSelect(folder.id); onClose?.(); }}
+          iconBg={folder.iconBg}
+          collapsed={railMode}
+          collapsedBadge={folder.id === 'inbox' || folder.path === '/Inbox' ? 'count' : 'dot'}
+        />
+        <button
+          className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-5 h-5 rounded text-ink-3 hover:text-foreground hover:bg-muted/50 transition-colors opacity-0 pointer-events-none group-hover/folderrow:opacity-100 group-hover/folderrow:pointer-events-auto"
+          onClick={(e) => {
+            e.stopPropagation();
+            setFolderMenu({ x: e.clientX, y: e.clientY, folder: { id: folder.id, name: folder.name, isSystem: true } });
+          }}
+        >
+          <MoreHorizontal className="w-3 h-3" />
+        </button>
+      </div>
+    );
+  };
+
   // Only show user-created MAIL folders — exclude built-in paths AND non-mail view types
   const customFolders = activeFolders.filter(
     (f) => !BUILTIN_PATHS.has(f.path) && (f.type === 'MAIL' || !f.type),
@@ -627,56 +699,30 @@ export default function Sidebar({
       <div className="flex-1 overflow-y-auto min-h-0 px-2">
         <div className="space-y-0.5 pb-4">
 
-          {/* System folders */}
-          {systemFolders.map((folder) => {
-            const canEmpty = !!onEmptyFolder && EMPTYABLE_PATHS.has(folder.path);
-            if (!canEmpty) {
-              return (
-                <NavItem
-                  key={folder.id}
-                  icon={folder.icon}
-                  label={folder.name}
-                  unread={folder.unread}
-                  active={activeFolderId === folder.id}
-                  onClick={() => { onFolderSelect(folder.id); onClose?.(); }}
-                  iconBg={folder.iconBg}
-                  tourId={folder.id === 'inbox' ? 'inbox' : undefined}
-                  collapsed={railMode}
-                  collapsedBadge={folder.id === 'inbox' || folder.path === '/Inbox' ? 'count' : 'dot'}
-                />
-              );
-            }
-            return (
-              <div
-                key={folder.id}
-                className="relative group/folderrow"
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  setFolderMenu({ x: e.clientX, y: e.clientY, folder: { id: folder.id, name: folder.name, isSystem: true } });
-                }}
-              >
-                <NavItem
-                  icon={folder.icon}
-                  label={folder.name}
-                  unread={folder.unread}
-                  active={activeFolderId === folder.id}
-                  onClick={() => { onFolderSelect(folder.id); onClose?.(); }}
-                  iconBg={folder.iconBg}
-                  collapsed={railMode}
-                  collapsedBadge={folder.id === 'inbox' || folder.path === '/Inbox' ? 'count' : 'dot'}
-                />
-                <button
-                  className="absolute right-2 top-1/2 -translate-y-1/2 z-10 flex items-center justify-center w-5 h-5 rounded text-ink-3 hover:text-foreground hover:bg-muted/50 transition-colors opacity-0 pointer-events-none group-hover/folderrow:opacity-100 group-hover/folderrow:pointer-events-auto"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setFolderMenu({ x: e.clientX, y: e.clientY, folder: { id: folder.id, name: folder.name, isSystem: true } });
-                  }}
-                >
-                  <MoreHorizontal className="w-3 h-3" />
-                </button>
-              </div>
-            );
-          })}
+          {/* System folders, up to and including Drafts */}
+          {systemFolders.slice(0, outboxAfter).map(renderSystemFolder)}
+
+          {/* Outbox — only while something is actually queued; an always-present,
+              always-empty row is noise. Not a folder: it selects a sentinel.
+              No iconBg either: chart-1..5 are aliases of primary/accent/success/
+              warning/destructive and all six system folders already claim those,
+              so a coloured tile here would read as a second Spam. The bare icon
+              is the treatment the other non-folder nav rows use. */}
+          {sends.length > 0 && (
+            <NavItem
+              icon={Clock}
+              label="Outbox"
+              unread={failedSends}
+              badgeTone="destructive"
+              active={activeFolderId === OUTBOX_VIEW_ID}
+              onClick={() => { onFolderSelect(OUTBOX_VIEW_ID); onClose?.(); }}
+              collapsed={railMode}
+              collapsedBadge="count"
+            />
+          )}
+
+          {/* The remaining system folders */}
+          {systemFolders.slice(outboxAfter).map(renderSystemFolder)}
 
           {/* Custom / label folders — labels need their names; hidden in icon-rail mode */}
           {!railMode && (customFolders.length > 0 || onCreateFolder) && (

@@ -127,7 +127,23 @@ export class Runner {
       this.onChange();
       return;
     }
-    await this.outbox.markRunning(op.id);
+    // Claim the row, and believe the claim. peekReady read it a moment ago;
+    // between then and now the user may have hit Undo, or Outbox > Discard.
+    // Dexie reports 0 only for a row that is no longer THERE (see markRunning:
+    // it matches rather than diffs, so a row another tab already set to
+    // 'running' still reports 1). Running the handler on a vanished row would
+    // deliver a message the user was told was cancelled.
+    const claimed = await this.outbox.markRunning(op.id);
+    if (claimed === 0) {
+      this.onChange();
+      return;
+    }
+    // Announce the claim, not just the outcome. api.mail.send passes no
+    // timeoutMs, so a send to an unreachable host sits here for minutes; if
+    // nobody reconciles until it settles, the Outbox goes on drawing the row
+    // as merely queued and keeps its Edit and Discard buttons live over a
+    // request that is already out.
+    this.onChange();
     try {
       await handler(op.payload, op);
       await this.outbox.markDone(op.id);

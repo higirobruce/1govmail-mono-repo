@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 
 vi.mock('@/lib/api', () => ({
   api: {
@@ -9,118 +9,195 @@ vi.mock('@/lib/api', () => ({
     mail: { promoteCommitment: vi.fn().mockResolvedValue({}), updateCommitment: vi.fn().mockResolvedValue({}) },
   },
 }));
+vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('next/link', () => ({ default: ({ href, children, ...r }: any) => <a href={href} {...r}>{children}</a> }));
+vi.mock('@/stores/auth.store', () => {
+  const state = { user: { displayName: 'Ada Lovelace' }, isAuthenticated: true };
+  return { useAuthStore: (sel?: any) => (sel ? sel(state) : state) };
+});
 
 import { api } from '@/lib/api';
+import { toast } from 'sonner';
 import { useTodayStore } from '@/stores/today.store';
-import { MyDayView, summaryLine } from './MyDayView';
-import { buildTimeline, meetingLink } from './TodayTimeline';
+import { MyDayView } from './MyDayView';
 import type { TodayPayload } from '@/types/today';
 
+const m = api as any;
 const C = { items: [], total: 0 };
-const payload = (o: Partial<TodayPayload> = {}): TodayPayload => ({
+const minutesFromNow = (n: number) => new Date(Date.now() + n * 60_000).toISOString();
+const base = (o: Partial<TodayPayload> = {}): TodayPayload => ({
   date: '2026-12-11', tz: 'UTC', generatedAt: '', unavailable: [],
-  events: { items: [], available: true },
-  mail: C,
+  events: { items: [], available: true }, mail: C,
   tasks: { overdue: C, today: C, reminders: C },
-  commitments: { owe: C, waiting: C, resolveHints: C },
-  docs: C,
+  commitments: { owe: C, waiting: C, resolveHints: C }, docs: C,
   ...o,
 });
-const m = api as any;
-const ev = (id: string, s: string, e: string, o: any = {}) => ({
-  id, title: id, startAt: `2026-12-11T${s}:00Z`, endAt: `2026-12-11T${e}:00Z`, allDay: false, location: null, minutesDocId: null, ...o,
+const task = (id: string, title: string) => ({ id, title, priority: 'HIGH', status: 'TODO', dueDate: null, reminderAt: null });
+const mailItem = (i: number, subject = `Subject ${i}`) => ({
+  messageId: `m${i}`, conversationId: null, from: `Person${i} <p${i}@x.rw>`, subject, gist: `Gist ${i}`,
+  asksOfMe: [], deadlines: [], importance: 'high', unread: true, receivedAt: '', reasons: ['high importance'], score: 5,
 });
+const withTasks = () =>
+  base({ tasks: { overdue: { items: [task('t1', 'File report')], total: 1 }, today: { items: [task('t2', 'Review policy')], total: 1 }, reminders: C } });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useTodayStore.setState({ data: null, loading: false, error: null });
+  Element.prototype.scrollIntoView = vi.fn();
+  useTodayStore.setState({ data: null, loading: false, error: null, handled: new Set() });
 });
 
 describe('MyDayView', () => {
-  it('shows an empty state in every section for a quiet day', async () => {
-    m.today.get.mockResolvedValue(payload());
+  it('reads as a briefing: greeting and sentences, with the detail hidden until asked', async () => {
+    m.today.get.mockResolvedValue(withTasks());
     render(<MyDayView />);
-    expect(await screen.findByText(/No meetings today/)).toBeTruthy();
-    expect(screen.getByText(/Nothing in your inbox is waiting on you/)).toBeTruthy();
-    expect(screen.getByText(/No tasks due today/)).toBeTruthy();
-    expect(screen.getByText(/No open promises/)).toBeTruthy();
-    expect(screen.getByText(/No document activity/)).toBeTruthy();
+    expect(await screen.findByText(/Good (morning|afternoon|evening), Ada\./)).toBeTruthy();
+    expect(screen.getByText('one overdue task and one due today')).toBeTruthy();
+    expect(screen.queryByText('File report')).toBeNull();
   });
 
-  it('renders model-derived mail text literally, never as HTML', async () => {
+  it('tapping a phrase opens its items; tapping again or Close hides them', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    render(<MyDayView />);
+    const phrase = await screen.findByText('one overdue task and one due today');
+    fireEvent.click(phrase);
+    expect(screen.getByText('File report')).toBeTruthy();
+    expect(screen.getByText('Review policy')).toBeTruthy();
+    fireEvent.click(phrase);
+    expect(screen.queryByText('File report')).toBeNull();
+    fireEvent.click(phrase);
+    fireEvent.click(screen.getByText('Close'));
+    expect(screen.queryByText('File report')).toBeNull();
+  });
+
+  it('the first item that needs you is already expanded when a drawer opens', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText('one overdue task and one due today'));
+    expect(screen.getAllByText('Mark done')).toHaveLength(1);
+  });
+
+  it('marking done updates the task, advances to the next item, and moves progress', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText('one overdue task and one due today'));
+    fireEvent.click(screen.getByText('Mark done'));
+    await waitFor(() => expect(m.tasks.update).toHaveBeenCalledWith('t1', { status: 'DONE' }));
+    await waitFor(() => expect(screen.getByRole('status', { name: '1 of 2 handled' })).toBeTruthy());
+    // the next item is open now
+    expect(screen.getByText('Mark done')).toBeTruthy();
+    expect(screen.getByText('handled')).toBeTruthy();
+    expect(m.today.get).toHaveBeenCalledTimes(2); // reloaded
+  });
+
+  it('finishing everything in a chapter shows it as done', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText('one overdue task and one due today'));
+    fireEvent.click(screen.getByText('Mark done'));
+    await waitFor(() => screen.getByText('handled'));
+    fireEvent.click(screen.getByText('Mark done'));
+    expect(await screen.findByText('Everything here is handled. Nicely done.')).toBeTruthy();
+    expect(screen.getByText(/You are all caught up/)).toBeTruthy();
+    expect(screen.getAllByText('All handled').length).toBeGreaterThan(0);
+  });
+
+  it('a failed update tells the user and does not mark the item handled', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    m.tasks.update.mockRejectedValueOnce(new Error('nope'));
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText('one overdue task and one due today'));
+    fireEvent.click(screen.getByText('Mark done'));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(useTodayStore.getState().handled.size).toBe(0);
+    expect(screen.queryByText('handled')).toBeNull();
+  });
+
+  it('mail shows the top three, then the rest on request, and discloses coverage', async () => {
+    m.today.get.mockResolvedValue(base({ mail: { total: 23, items: [1, 2, 3, 4, 5].map((i) => mailItem(i)) } }));
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText(/Person1’s “Subject 1”/));
+    const region = screen.getByRole('region', { name: 'Mail that needs you' });
+    expect(within(region).getAllByText(/^Subject \d$/)).toHaveLength(3);
+    fireEvent.click(within(region).getByText('Show 2 more'));
+    expect(within(region).getAllByText(/^Subject \d$/)).toHaveLength(5);
+    expect(within(region).getByText('Showing 5 of 23 · View all in Mail')).toBeTruthy();
+  });
+
+  it('"Not now" on mail hides it for the session and counts as handled', async () => {
+    m.today.get.mockResolvedValue(base({ mail: { total: 1, items: [mailItem(1)] } }));
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText(/Person1’s “Subject 1”/));
+    fireEvent.click(screen.getByText('Not now'));
+    await waitFor(() => expect(useTodayStore.getState().handled.has('mail:m1')).toBe(true));
+    expect(m.tasks.update).not.toHaveBeenCalled();
+  });
+
+  it('renders model-derived text literally, never as HTML', async () => {
     const evil = '<img src=x onerror="window.__pwned=1">';
-    m.today.get.mockResolvedValue(
-      payload({
-        mail: {
-          total: 1,
-          items: [{ messageId: 'm1', conversationId: null, from: 'a@b.rw', subject: evil, gist: evil, asksOfMe: [], deadlines: [], importance: 'high', unread: true, receivedAt: '', reasons: ['high importance'], score: 3 }],
-        },
-      }),
-    );
+    const item = { ...mailItem(1, evil), gist: evil };
+    m.today.get.mockResolvedValue(base({ mail: { total: 1, items: [item] } }));
     const { container } = render(<MyDayView />);
-    await screen.findAllByText(evil);
+    fireEvent.click(await screen.findByText(/Person1’s/));
     expect(container.querySelector('img')).toBeNull();
     expect((window as any).__pwned).toBeUndefined();
   });
 
-  it('shows the coverage line when mail is truncated', async () => {
-    const item = (i: number) => ({ messageId: `m${i}`, conversationId: null, from: 'a', subject: 's', gist: 'g', asksOfMe: [], deadlines: [], importance: 'high', unread: false, receivedAt: '', reasons: [], score: 3 });
-    m.today.get.mockResolvedValue(payload({ mail: { total: 23, items: [item(1), item(2)] } }));
+  it('narrates the next meeting; the ribbon and the phrase open the same detail', async () => {
+    m.today.get.mockResolvedValue(
+      base({ events: { available: true, items: [{ id: 'e1', title: 'Budget review', startAt: minutesFromNow(25), endAt: minutesFromNow(85), allDay: false, location: 'Boardroom', minutesDocId: 'd1' }] } }),
+    );
     render(<MyDayView />);
-    expect(await screen.findByText('Showing 2 of 23')).toBeTruthy();
+    expect(await screen.findByText(/Your next meeting is the/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Budget review, \d\d:\d\d$/ }));
+    const region = screen.getByRole('region', { name: 'Your next meeting' });
+    expect(within(region).getByText('Open the minutes').getAttribute('href')).toBe('/docs?open=d1');
   });
 
-  it('says the calendar is unavailable instead of showing a free day', async () => {
-    m.today.get.mockResolvedValue(payload({ events: { items: [], available: false }, unavailable: ['events'] }));
+  it('says so when the calendar cannot be reached, instead of implying a free day', async () => {
+    m.today.get.mockResolvedValue(base({ events: { items: [], available: false }, unavailable: ['events'] }));
     render(<MyDayView />);
-    expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
-    expect(screen.queryByText(/No meetings today/)).toBeNull();
+    expect(await screen.findByText(/could not reach your calendar/)).toBeTruthy();
+    expect(screen.queryByText(/calendar is clear/)).toBeNull();
   });
 
-  it('a failed section does not hide the others', async () => {
-    m.today.get.mockResolvedValue(payload({ unavailable: ['mail'] }));
+  it('a quiet day is a calm, short page', async () => {
+    m.today.get.mockResolvedValue(base());
     render(<MyDayView />);
-    expect(await screen.findByText(/could not be loaded/)).toBeTruthy();
-    expect(screen.getByText(/No tasks due today/)).toBeTruthy();
+    expect(await screen.findByText('A calm day. Nothing is waiting on you.')).toBeTruthy();
+    expect(screen.getByText('Your calendar is clear today.')).toBeTruthy();
+    expect(screen.queryByRole('status', { name: /handled/ })).toBeNull();
   });
 
-  it('marking a task done updates it and reloads', async () => {
-    const t = { id: 't1', title: 'File report', priority: 'HIGH', status: 'TODO', dueDate: null, reminderAt: null };
-    m.today.get.mockResolvedValue(payload({ tasks: { overdue: C, today: { items: [t], total: 1 }, reminders: C } }));
+  it('the outline lists the chapters with a status and jumps to one', async () => {
+    m.today.get.mockResolvedValue(withTasks());
     render(<MyDayView />);
-    fireEvent.click(await screen.findByText('Done'));
-    await waitFor(() => expect(m.tasks.update).toHaveBeenCalledWith('t1', { status: 'DONE' }));
-    await waitFor(() => expect(m.today.get).toHaveBeenCalledTimes(2));
+    await screen.findByText(/Good (morning|afternoon|evening)/);
+    const nav = screen.getByRole('navigation', { name: 'Sections of your day' });
+    expect(within(nav).getByText('Loose ends')).toBeTruthy();
+    expect(within(nav).getByText('2 open')).toBeTruthy();
+    fireEvent.click(within(nav).getByText('Loose ends'));
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled();
   });
 
-  it('shows a retry when loading fails', async () => {
+  it('↓ moves focus between the rows of an open drawer', async () => {
+    m.today.get.mockResolvedValue(withTasks());
+    render(<MyDayView />);
+    fireEvent.click(await screen.findByText('one overdue task and one due today'));
+    const rows = document.querySelectorAll<HTMLElement>('[data-item-row]');
+    rows[0].focus();
+    fireEvent.keyDown(rows[0], { key: 'ArrowDown' });
+    expect(document.activeElement).toBe(rows[1]);
+  });
+
+  it('names sections that failed to load, with a retry', async () => {
+    m.today.get.mockResolvedValue(base({ unavailable: ['mail'] }));
+    render(<MyDayView />);
+    expect(await screen.findByText(/could not be loaded \(mail\)/)).toBeTruthy();
+  });
+
+  it('shows a retry when the whole load fails', async () => {
     m.today.get.mockRejectedValue(new Error('down'));
     render(<MyDayView />);
     expect(await screen.findByText(/Could not load My Day/)).toBeTruthy();
-  });
-});
-
-describe('timeline helpers', () => {
-  it('inserts free gaps of 30+ minutes only', () => {
-    const t = buildTimeline([ev('a', '09:00', '10:00'), ev('b', '10:15', '11:00'), ev('c', '13:00', '14:00')]);
-    expect(t.map((i) => (i.kind === 'gap' ? 'gap' : i.e.id))).toEqual(['a', 'b', 'gap', 'c']);
-  });
-  it('all-day events never create gaps', () => {
-    const t = buildTimeline([ev('x', '00:00', '23:59', { allDay: true }), ev('a', '09:00', '10:00')]);
-    expect(t.map((i) => (i.kind === 'gap' ? 'gap' : i.e.id))).toEqual(['x', 'a']);
-  });
-  it('detects meeting links in a location', () => {
-    expect(meetingLink('Room 2 or https://teams.microsoft.com/l/meetup-join/abc')).toContain('teams.microsoft.com');
-    expect(meetingLink('Boardroom')).toBeNull();
-  });
-});
-
-describe('summaryLine', () => {
-  it('summarises counts, and is calm when empty', () => {
-    expect(summaryLine(payload())).toMatch(/clear day/);
-    expect(
-      summaryLine(payload({ events: { items: [ev('a', '09:00', '10:00')], available: true }, mail: { items: [], total: 4 } })),
-    ).toBe('1 meeting · 4 mails need you');
   });
 });

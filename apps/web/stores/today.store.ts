@@ -10,11 +10,14 @@ interface TodayState {
   loading: boolean;
   error: string | null;
   prefs: TodayPrefs | null;
+  /** Item keys the user has handled this session (drives progress and instant feedback). */
+  handled: Set<string>;
   modalOpen: boolean;
   /** True while the modal is showing the one-time intro (mode choice). */
   firstRun: boolean;
 
   load: () => Promise<void>;
+  markHandled: (key: string) => void;
   loadPrefs: () => Promise<TodayPrefs | null>;
   openModal: (opts?: { firstRun?: boolean }) => void;
   closeModal: () => void;
@@ -44,8 +47,11 @@ export const useTodayStore = create<TodayState>()((set, get) => {
     loading: false,
     error: null,
     prefs: null,
+    handled: new Set<string>(),
     modalOpen: false,
     firstRun: false,
+
+    markHandled: (key) => set((s) => ({ handled: new Set(s.handled).add(key) })),
 
     load: async () => {
       set({ loading: true, error: null });
